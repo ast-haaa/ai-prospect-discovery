@@ -16,15 +16,25 @@
   </header>
   <main>
     <section class="search" aria-labelledby="title">
-      <h1 id="title">Find the right people<span>.</span></h1>
-      <p>Describe an audience and location to discover relevant public profiles.</p>
+      <div class="orbit-network" aria-hidden="true">
+        <span class="orbit-ring"></span>
+        <span class="orbit-ring"></span>
+        <span class="orbit-ring"></span>
+        <span class="orbit-core"></span>
+      </div>
+      <h1 id="title">Discover people. <span>Beyond the search bar.</span></h1>
+      <p class="intro">Describe who you’re looking for and where. Discover relevant public profiles across platforms.</p>
       <form id="search-form">
-        <label for="query">Who are you looking for?</label>
-        <div class="search-field">
-          <span class="search-icon" aria-hidden="true"></span>
-          <input id="query" name="query" type="text" maxlength="300" required
-            placeholder="e.g. Startup founders in London UK" autocomplete="off">
-          <button class="primary" type="submit">Discover Prospects</button>
+        <label for="query" class="visually-hidden">Who are you looking for?</label>
+        <div class="composer">
+          <div class="search-field">
+            <span class="search-icon" aria-hidden="true"></span>
+            <input id="query" name="query" type="text" maxlength="300" required
+              placeholder="Who are you looking for?" autocomplete="off">
+          </div>
+          <div class="composer-actions">
+            <button class="primary" type="submit">Discover</button>
+          </div>
         </div>
       </form>
       <div class="example-section">
@@ -38,13 +48,26 @@
         </div>
       </div>
     </section>
-    <section class="results" aria-label="Discovery results">
+    <section class="results" id="discovery-results" aria-label="Discovery results">
       <p id="status" role="status" aria-live="polite"></p>
-      <div id="loading" class="cards" hidden aria-hidden="true"><div></div><div></div></div>
+      <div id="loading" class="cards" hidden aria-hidden="true">
+        <div class="skeleton"><i></i><i></i><i></i></div>
+        <div class="skeleton"><i></i><i></i><i></i></div>
+      </div>
       <div id="results" hidden>
         <div class="result-head">
-          <div><h2 id="count"></h2><p>Profiles supported by public search-index evidence.</p></div>
-          <label>Platform <select id="filter"><option value="">All platforms</option></select></label>
+          <div>
+            <h2><span id="count"></span><span id="duration" class="result-duration"></span></h2>
+            <p>Profiles supported by public search-index evidence.</p>
+          </div>
+          <div class="platform-filter">
+            <span id="filter-label" class="visually-hidden">Platform</span>
+            <button id="filter" type="button" role="combobox" aria-labelledby="filter-label"
+              aria-controls="platform-options" aria-expanded="false" disabled>
+              <span id="filter-value">All platforms</span><span class="filter-chevron" aria-hidden="true"></span>
+            </button>
+            <ul id="platform-options" role="listbox" aria-labelledby="filter-label" aria-hidden="true"></ul>
+          </div>
         </div>
         <div class="cards" id="cards"></div>
         <details class="json-panel">

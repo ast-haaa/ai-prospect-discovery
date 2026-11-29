@@ -3,8 +3,12 @@
 const byId = (id) => document.getElementById(id);
 const form = byId("search-form");
 const input = byId("query");
-const submit = form.querySelector("button");
+const submit = form.querySelector('button[type="submit"]');
 const filter = byId("filter");
+const filterValue = byId("filter-value");
+const options = byId("platform-options");
+const results = byId("results");
+const duration = byId("duration");
 const status = byId("status");
 const copyStatus = byId("copy-status");
 const icons = {LinkedIn: "in", X: "𝕏", YouTube: "▶", Instagram: "◎", Facebook: "f", Threads: "@",
@@ -14,6 +18,8 @@ const domains = {LinkedIn: "www.linkedin.com", X: "x.com", YouTube: "www.youtube
   WhatsApp: "wa.me"};
 let result = null;
 let active = null;
+let selectedPlatform = "";
+let activeOption = null;
 
 function showStatus(state, message) {
   status.dataset.state = state;
@@ -40,8 +46,9 @@ function renderCards() {
   const cards = byId("cards");
   cards.replaceChildren();
   const records = result.prospects.filter((record) =>
-    !filter.value || record.social_link.some((item) => item.platform === filter.value));
-  byId("count").textContent = filter.value
+    !selectedPlatform || record.social_link.some(({ platform, link }) =>
+      platform === selectedPlatform && safeLink(platform, link)));
+  byId("count").textContent = selectedPlatform
     ? `${records.length} of ${result.total_prospects} matches`
     : `${result.total_prospects} ${result.total_prospects === 1 ? "match" : "matches"}`;
   for (const record of records) {
@@ -72,21 +79,88 @@ function renderCards() {
   }
 }
 
-function showResult(payload) {
+function filterIsOpen() {
+  return filter.getAttribute("aria-expanded") === "true";
+}
+
+function highlightOption(option) {
+  activeOption?.removeAttribute("data-active");
+  activeOption = option;
+  if (!option) {
+    filter.removeAttribute("aria-activedescendant");
+    return;
+  }
+  option.setAttribute("data-active", "");
+  filter.setAttribute("aria-activedescendant", option.id);
+  const top = option.offsetTop;
+  const bottom = top + option.offsetHeight;
+  options.scrollTop = Math.max(bottom - options.clientHeight, Math.min(top, options.scrollTop));
+}
+
+function closeFilter() {
+  filter.setAttribute("aria-expanded", "false");
+  options.setAttribute("aria-hidden", "true");
+  highlightOption(null);
+}
+
+function openFilter() {
+  filter.setAttribute("aria-expanded", "true");
+  options.removeAttribute("aria-hidden");
+  highlightOption(options.querySelector('[aria-selected="true"]'));
+}
+
+function selectOption(option) {
+  options.querySelector('[aria-selected="true"]').setAttribute("aria-selected", "false");
+  option.setAttribute("aria-selected", "true");
+  selectedPlatform = option.dataset.platform;
+  filterValue.textContent = option.textContent;
+  closeFilter();
+  filter.focus({preventScroll: true});
+  renderCards();
+}
+
+function populateFilter(prospects) {
+  closeFilter();
+  selectedPlatform = "";
+  filterValue.textContent = "All platforms";
+  const platforms = new Set();
+  for (const record of prospects) {
+    for (const { platform, link } of record.social_link) {
+      if (safeLink(platform, link)) platforms.add(platform);
+    }
+  }
+  options.replaceChildren(...["", ...[...platforms].sort()].map((platform, index) => {
+    const option = document.createElement("li");
+    option.id = `platform-option-${index}`;
+    option.setAttribute("role", "option");
+    option.setAttribute("aria-selected", String(!platform));
+    option.dataset.platform = platform;
+    option.textContent = platform || "All platforms";
+    return option;
+  }));
+  filter.disabled = !platforms.size;
+}
+
+function showResult(payload, elapsed) {
   result = payload;
-  const platforms = [...new Set(payload.prospects.flatMap((record) =>
-    record.social_link.map((item) => item.platform)))].sort();
-  filter.replaceChildren(new Option("All platforms", ""),
-    ...platforms.map((name) => new Option(name, name)));
-  filter.disabled = !platforms.length;
+  populateFilter(payload.prospects);
+  duration.textContent = ` · ${(elapsed / 1000).toFixed(2)}s`;
   byId("json").textContent = JSON.stringify(payload, null, 2);
-  byId("results").hidden = false;
   if (payload.total_prospects) {
     showStatus("", "");
   } else {
     showStatus("empty", "No profiles had enough evidence for this search.");
   }
   renderCards();
+  results.hidden = false;
+}
+
+function scrollToResults() {
+  const section = byId("discovery-results");
+  const { top, bottom } = section.getBoundingClientRect();
+  if (top >= 0 && (top <= 16 || bottom <= window.innerHeight)) return;
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  section.scrollIntoView({block: "start", behavior: reducedMotion ? "auto" : "smooth"});
 }
 
 form.addEventListener("submit", async (event) => {
@@ -103,10 +177,13 @@ form.addEventListener("submit", async (event) => {
   submit.disabled = true;
   form.setAttribute("aria-busy", "true");
   copyStatus.textContent = "";
+  duration.textContent = "";
+  closeFilter();
   showStatus("loading", "Searching public profile indexes…");
   byId("loading").hidden = false;
-  byId("results").hidden = true;
+  results.hidden = true;
   const timer = setTimeout(() => request.abort(), 35000);
+  const startedAt = performance.now();
   try {
     const response = await fetch("/prospect-discovery", {
       method: "POST", headers: {"Content-Type": "application/json"},
@@ -115,7 +192,7 @@ form.addEventListener("submit", async (event) => {
     if (active !== request) return;
     if (response.ok) {
       const payload = await response.json();
-      if (active === request) showResult(payload);
+      if (active === request) showResult(payload, performance.now() - startedAt);
       return;
     }
     const messages = {422: "Enter a valid audience search.", 429: "Discovery is busy. Try again shortly.",
@@ -131,6 +208,7 @@ form.addEventListener("submit", async (event) => {
       submit.disabled = false;
       form.removeAttribute("aria-busy");
       byId("loading").hidden = true;
+      if (!results.hidden) scrollToResults();
     }
   }
 });
@@ -141,7 +219,59 @@ byId("examples").addEventListener("click", (event) => {
     input.focus();
   }
 });
-filter.addEventListener("change", renderCards);
+filter.addEventListener("click", () => {
+  if (filterIsOpen()) closeFilter();
+  else openFilter();
+});
+
+filter.addEventListener("keydown", (event) => {
+  const open = filterIsOpen();
+  switch (event.key) {
+    case "ArrowDown":
+    case "ArrowUp": {
+      event.preventDefault();
+      if (!open) {
+        openFilter();
+        break;
+      }
+      const next = event.key === "ArrowDown" ? activeOption.nextElementSibling : activeOption.previousElementSibling;
+      if (next) highlightOption(next);
+      break;
+    }
+    case "Home":
+    case "End":
+      event.preventDefault();
+      if (!open) openFilter();
+      highlightOption(event.key === "Home" ? options.firstElementChild : options.lastElementChild);
+      break;
+    case "Enter":
+    case " ":
+      if (open) {
+        event.preventDefault();
+        selectOption(activeOption);
+      }
+      break;
+    case "Escape":
+      if (open) {
+        event.preventDefault();
+        closeFilter();
+      }
+      break;
+    case "Tab":
+      closeFilter();
+      break;
+  }
+});
+
+options.addEventListener("click", (event) => {
+  const option = event.target.closest('[role="option"]');
+  if (filterIsOpen() && option) selectOption(option);
+});
+
+document.addEventListener("pointerdown", (event) => {
+  if (filterIsOpen() && !filter.parentElement.contains(event.target)) closeFilter();
+});
+
 byId("copy").addEventListener("click", async () => {
   const copiedResult = result;
   try {
