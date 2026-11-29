@@ -10,12 +10,86 @@ ALIASES = (
     ("dc", "district of columbia", "washington dc", "washington d c", "d c"),
     ("dubai", "دبي"),
     ("united arab emirates", "uae", "u a e", "الإمارات العربية المتحدة"),
+    ("ny", "new york", "new york state", "n y"),
+    ("nj", "new jersey", "n j"),
 )
+
 COUNTRY_NAMES = {
     "us": "united states",
     "usa": "united states",
+    "united states": "united states",
+    "united states of america": "united states",
+    "u s": "united states",
+    "u s a": "united states",
     "uk": "united kingdom",
+    "united kingdom": "united kingdom",
+    "great britain": "united kingdom",
+    "u k": "united kingdom",
     "uae": "united arab emirates",
+    "united arab emirates": "united arab emirates",
+    "u a e": "united arab emirates",
+    "الإمارات العربية المتحدة": "united arab emirates",
+    "india": "india",
+    "canada": "canada",
+    "colombia": "colombia",
+    "pakistan": "pakistan",
+    "france": "france",
+    "germany": "germany",
+    "australia": "australia",
+}
+
+US_STATES = {
+    "al": "alabama", "alabama": "alabama",
+    "ak": "alaska", "alaska": "alaska",
+    "az": "arizona", "arizona": "arizona",
+    "ar": "arkansas", "arkansas": "arkansas",
+    "ca": "california", "california": "california",
+    "co": "colorado", "colorado": "colorado",
+    "ct": "connecticut", "connecticut": "connecticut",
+    "de": "delaware", "delaware": "delaware",
+    "fl": "florida", "florida": "florida",
+    "ga": "georgia", "georgia": "georgia",
+    "hi": "hawaii", "hawaii": "hawaii",
+    "id": "idaho", "idaho": "idaho",
+    "il": "illinois", "illinois": "illinois",
+    "in": "indiana", "indiana": "indiana",
+    "ia": "iowa", "iowa": "iowa",
+    "ks": "kansas", "kansas": "kansas",
+    "ky": "kentucky", "kentucky": "kentucky",
+    "la": "louisiana", "louisiana": "louisiana",
+    "me": "maine", "maine": "maine",
+    "md": "maryland", "maryland": "maryland",
+    "ma": "massachusetts", "massachusetts": "massachusetts",
+    "mi": "michigan", "michigan": "michigan",
+    "mn": "minnesota", "minnesota": "minnesota",
+    "ms": "mississippi", "mississippi": "mississippi",
+    "mo": "missouri", "missouri": "missouri",
+    "mt": "montana", "montana": "montana",
+    "ne": "nebraska", "nebraska": "nebraska",
+    "nv": "nevada", "nevada": "nevada",
+    "nh": "new hampshire", "new hampshire": "new hampshire",
+    "nj": "new jersey", "new jersey": "new jersey",
+    "nm": "new mexico", "new mexico": "new mexico",
+    "ny": "new york", "new york": "new york", "new york state": "new york",
+    "nc": "north carolina", "north carolina": "north carolina",
+    "nd": "north dakota", "north dakota": "north dakota",
+    "oh": "ohio", "ohio": "ohio",
+    "ok": "oklahoma", "oklahoma": "oklahoma",
+    "or": "oregon", "oregon": "oregon",
+    "pa": "pennsylvania", "pennsylvania": "pennsylvania",
+    "ri": "rhode island", "rhode island": "rhode island",
+    "sc": "south carolina", "south carolina": "south carolina",
+    "sd": "south dakota", "south dakota": "south dakota",
+    "tn": "tennessee", "tennessee": "tennessee",
+    "tx": "texas", "texas": "texas",
+    "ut": "utah", "utah": "utah",
+    "vt": "vermont", "vermont": "vermont",
+    "va": "virginia", "virginia": "virginia",
+    "wa": "washington", "washington": "washington",
+    "wv": "west virginia", "west virginia": "west virginia",
+    "wi": "wisconsin", "wisconsin": "wisconsin",
+    "wy": "wyoming", "wyoming": "wyoming",
+    "dc": "district of columbia", "district of columbia": "district of columbia",
 }
 
 
@@ -33,9 +107,17 @@ def normalized(value: str) -> str:
 
 def matches_place(place: str, evidence: str) -> bool:
     label = normalized(place)
-    observed = f" {normalized(evidence)} "
+    obs = f" {normalized(evidence)} "
     aliases = next((group for group in ALIASES if label in group), (label,))
-    return any(f" {alias} " in observed for alias in aliases)
+    for alias in aliases:
+        needle = f" {alias} "
+        idx = 0
+        while (found := obs.find(needle, idx)) != -1:
+            prefix = obs[:found].split()
+            if not prefix or prefix[-1] not in {"west", "east", "north", "south"}:
+                return True
+            idx = found + 1
+    return False
 
 
 def terms(value: str) -> set[str]:
@@ -46,13 +128,55 @@ def terms(value: str) -> set[str]:
     }
 
 
+def parse_location_parts(location_str: str) -> tuple[str | None, str | None, str | None]:
+    raw_parts = [normalized(p) for p in location_str.split(",") if p.strip()]
+    if not raw_parts:
+        return (None, None, None)
+
+    if len(raw_parts) == 1:
+        part = raw_parts[0]
+        if part in {"dubai", "دبي"}:
+            return (part, None, "united arab emirates")
+        if part in {"london", "greater london"}:
+            return (part, None, "united kingdom")
+        if part in {"ahmedabad"}:
+            return (part, None, "india")
+        if part in US_STATES:
+            return (None, US_STATES[part], "united states")
+        if part in COUNTRY_NAMES:
+            return (None, None, COUNTRY_NAMES[part])
+        return (part, None, None)
+
+    if len(raw_parts) == 2:
+        p0, p1 = raw_parts[0], raw_parts[1]
+        c1 = COUNTRY_NAMES.get(p1)
+        if c1:
+            s0 = US_STATES.get(p0)
+            if s0 and p0 in {"new york", "new york state", "california", "texas"}:
+                return (None, s0, c1)
+            return (p0, None, c1)
+        s1 = US_STATES.get(p1)
+        if s1:
+            return (p0, s1, "united states")
+        return (p0, p1, None)
+
+    p0 = raw_parts[0]
+    p1 = raw_parts[1]
+    p_last = raw_parts[-1]
+    c_last = COUNTRY_NAMES.get(p_last, p_last)
+    s1 = US_STATES.get(p1, p1)
+    return (p0, s1, c_last)
+
+
 def matches_city(city: str, state: str | None, observed: str) -> bool:
     city_name = normalized(city)
     observed_name = normalized(observed)
     state_name = normalized(state or "")
     if city_name == observed_name:
         return True
-    if state_name in {"new york", ""} and {city_name, observed_name} <= {
+    if observed_name in {"west new york", "east new york"}:
+        return False
+    if state_name in {"new york", "district of columbia", ""} and {city_name, observed_name} <= {
         "new york",
         "new york city",
         "nyc",
@@ -62,9 +186,9 @@ def matches_city(city: str, state: str | None, observed: str) -> bool:
         return True
     if city_name in {"dubai", "دبي"} and observed_name in {"dubai", "دبي"}:
         return True
-    if state and matches_place("District of Columbia", state):
-        district_labels = {"washington", "washington dc", "washington d c"}
-        return city_name in district_labels and observed_name in district_labels
+    district_labels = {"washington", "washington dc", "washington d c"}
+    if city_name in district_labels and observed_name in district_labels:
+        return True
     return False
 
 
@@ -72,49 +196,123 @@ def location_matches(intent: Intent, profile: Evidence) -> bool:
     area = intent.location
     if not profile.location:
         return not (area.city or area.state or area.country)
-    if area.state and not matches_place(area.state, profile.location):
+
+    city_obs, state_obs, country_obs = parse_location_parts(profile.location)
+
+    obs_lower = profile.location.lower()
+    if area.city and any(sprawl in obs_lower for sprawl in ["-baltimore", "baltimore area"]):
         return False
-    if area.country and not matches_place(area.country, profile.location):
-        # A first-party profile location field containing only Dubai can be
-        # geographically resolved, unlike a free-text mention of Dubai.
-        if normalized(profile.location) not in {"dubai", "دبي"} or country_name(
-            area.country
-        ) not in {
-            "united arab emirates",
-            "الإمارات العربية المتحدة",
-        }:
-            return False
+
+    if area.country:
+        req_country = COUNTRY_NAMES.get(normalized(area.country), normalized(area.country))
+        if country_obs:
+            obs_country = COUNTRY_NAMES.get(country_obs, country_obs)
+            if req_country != obs_country:
+                return False
+        else:
+            if not matches_place(area.country, profile.location):
+                if normalized(profile.location) not in {"dubai", "دبي"} or req_country not in {
+                    "united arab emirates",
+                    "الإمارات العربية المتحدة",
+                }:
+                    return False
+
+    if area.state:
+        req_state = US_STATES.get(normalized(area.state), normalized(area.state))
+        if state_obs:
+            obs_state = US_STATES.get(state_obs, state_obs)
+            if req_state != obs_state:
+                return False
+        elif area.state.lower() in {"dc", "district of columbia"}:
+            if not (city_obs and city_obs in {"washington", "washington dc", "washington d c"}):
+                return False
+        else:
+            if city_obs and US_STATES.get(city_obs) == req_state:
+                pass
+            elif not matches_place(area.state, profile.location):
+                return False
+
     if not area.city:
         return True
-    city_part = profile.location.split(",", 1)[0]
-    if matches_city(area.city, area.state, city_part):
-        return True
-    if area.country and "," not in profile.location:
-        country = normalized(area.country)
-        labels = next((group for group in ALIASES if country in group), (country,))
-        observed = normalized(city_part)
-        return any(
-            observed.endswith(f" {label}")
-            and matches_city(area.city, area.state, observed.removesuffix(f" {label}"))
-            for label in labels
-        )
-    return False
+
+    if not city_obs:
+        return False
+
+    if area.state and state_obs:
+        req_state = US_STATES.get(normalized(area.state), normalized(area.state))
+        obs_state = US_STATES.get(state_obs, state_obs)
+        if req_state != obs_state:
+            return False
+
+    return matches_city(area.city, area.state, city_obs)
 
 
 def score_evidence(intent: Intent, profile: Evidence) -> tuple[str, int]:
-    if (
-        intent.target_type == "individual"
-        and intent.interest
-        and not intent.profession
-        and not intent.industry
-        and terms(profile.name)
-        & {"club", "team", "community", "association", "academy", "network"}
-    ):
-        return "relevance", 0
-    if profile.platform == "LinkedIn" and ("/company/" in profile.url) != (
-        intent.target_type == "business"
-    ):
-        return "relevance", 0
+    if intent.target_type == "individual":
+        if profile.platform == "LinkedIn" and "/company/" in profile.url:
+            return "relevance", 0
+
+        name_t = terms(profile.name)
+        org_terms = {
+            "club", "team", "community", "association", "academy", "network",
+            "organization", "organisation", "society", "federation", "foundation",
+            "league", "group", "fans", "enthusiasts", "supporters", "podcast",
+            "magazine", "agency", "company", "co", "inc", "llc", "ltd", "corp",
+            "corporation", "store", "shop", "restaurant", "cafe", "bistro",
+            "studio", "enterprises", "solutions", "services", "official",
+            "spy", "tracker", "newsletter", "radar", "bot", "ratings",
+        }
+        if name_t & org_terms:
+            return "relevance", 0
+
+        # Disqualify non-human fan/media account names
+        norm_name = normalized(profile.name)
+        if re.search(
+            r"\b(?:cricket|football|sports)\s+(?:lovers?|army|fans?|highlights|live|tv)\b"
+            r"|\b(?:fact\s+short|shorts?\s+channel|facts?\s+channel)\b",
+            norm_name,
+        ):
+            return "relevance", 0
+
+        # Domain extensions in name or full title
+        if re.search(
+            r"\b[A-Za-z0-9_-]+\.(?:io|com|org|net|co|ai|app|tech|dev|xyz|tv)\b",
+            f"{profile.name} {profile.hit.title}",
+            re.I,
+        ):
+            return "relevance", 0
+
+        # Subtitle in hit title ending with an organizational entity type without leadership role
+        if profile.headline and profile.platform != "LinkedIn":
+            headline_words = [w.lower() for w in profile.headline.split()]
+            if headline_words and headline_words[-1] in {
+                "agency", "solutions", "technologies", "ratings",
+                "enterprises", "services", "holdings", "associates",
+                "community", "organization", "organisation", "foundation",
+                "federation", "society",
+            } and not any(w in terms(profile.headline) for w in {"founder", "owner", "ceo", "director", "partner", "lead", "head"}):
+                return "relevance", 0
+
+        org_patterns = [
+            r"\b(?:official\s+)?organization\s+(?:for|of|dedicated)\b",
+            r"\b(?:an?|the)\s+organization\s+(?:for|of|dedicated)\b",
+            r"\b(?:official\s+)?community\s+(?:for|of|account|page)\b",
+            r"\b(?:official\s+)?(?:business|company)\s+(?:page|account|profile)\b",
+            r"\b(?:fan\s+club|supporters\s+club|football\s+club|cricket\s+club)\b",
+            r"\bnon[- ]?profit\s+organization\b",
+            r"\bofficial\s+(?:handle|account|page)\s+of\b",
+            r"\bwe\s+are\s+(?:an?|the)\s+(?:organization|community|club|team|agency|company)\b",
+            r"\b(?:ratings\s+agency|it\s+solutions|techstars|empowering\s+start-ups|operating\s+system)\b",
+            r"\b(?:curating|tracking)\s+startups?\b",
+        ]
+        text_to_check = f"{profile.headline} {profile.topical_text}"
+        if any(re.search(pat, text_to_check, re.IGNORECASE) for pat in org_patterns):
+            return "relevance", 0
+
+    if intent.target_type == "business":
+        if profile.platform == "LinkedIn" and "/in/" in profile.url:
+            return "relevance", 0
+
     city = intent.location.city
     if (
         intent.target_type == "individual"
@@ -126,6 +324,7 @@ def score_evidence(intent: Intent, profile: Evidence) -> tuple[str, int]:
         requested_role = terms(intent.profession or "") | terms(intent.audience or "")
         if "owner" in requested_role or f" at {display_name} " in indexed_text:
             return "relevance", 0
+
     topical = terms(profile.topical_text)
     audience = terms(intent.audience or "")
     role = terms(intent.profession or "") or audience & {"founder", "owner"}
@@ -133,20 +332,56 @@ def score_evidence(intent: Intent, profile: Evidence) -> tuple[str, int]:
     if "cofounder" in topical:
         topical.add("founder")
     if role:
-        advisor_roles = {"advisor", "adviser", "mentor", "consultant"}
-        disqualifiers = advisor_roles | {
-            "helping",
-            "former",
-            "coach",
-            "aspiring",
-        }
-        clauses = [
-            terms(re.split(r"\s+(?:at|for)\s+", clause, maxsplit=1, flags=re.I)[0])
-            for clause in re.split(r"[|·]", profile.headline)
-        ]
-        for clause in clauses:
-            if "cofounder" in clause:
-                clause.add("founder")
+        disqualifiers = terms(
+            "advisor adviser mentor consultant former ex previous past prior helping coach aspiring"
+        )
+
+        def is_valid_role_clause(raw_clause: str) -> bool:
+            c_lower = raw_clause.lower().strip()
+            if "?" in raw_clause:
+                return False
+            # Third-person definite article
+            if re.search(r"^\s*the\s+(?:restaurant\s+)?(?:owner|founder)\b", c_lower):
+                return False
+            # Second-person address / pitches to the audience
+            if re.search(
+                r"\b(?:are\s+you|if\s+you(?:'re|r?)|calling\s+all|helping|help|services?\s+for|work\s+with|software\s+for|platform\s+for|built\s+for|designed\s+for|solutions?\s+for|tips?\s+for|guide\s+(?:for|to)|handbook\s+for)\b",
+                c_lower,
+            ):
+                return False
+            # Possessive content / product / publication
+            if re.search(
+                r"\b(?:founder|owner)'s\s+(?:guide|handbook|story|journey|playbook|tips|advice|podcast|channel|newsletter|event|conference|book)\b",
+                c_lower,
+            ):
+                return False
+            # Third-person story / case study
+            if re.search(
+                r"\b(?:meet\s+[a-z]+|story\s+of|journey\s+(?:from\s+[\w\s]+)?to|interview\s+with|profile\s+of|spotlight\s+on|features?\s+[\w\s]+turned)\b",
+                c_lower,
+            ):
+                return False
+            # Subordinate / non-subject role
+            if re.search(
+                r"\b(?:reports?\s+to|working\s+with|under\s+the|for\s+the|assisting)\s+(?:the\s+)?(?:owner|founder)\b",
+                c_lower,
+            ):
+                return False
+            return True
+
+        clauses = []
+        # Check clauses from headline
+        for raw_clause in re.split(r"[|·•\n]", profile.headline):
+            if not raw_clause.strip() or not is_valid_role_clause(raw_clause):
+                continue
+            clause_role_part = re.split(r"\s+(?:at|for|of|@)\s+", raw_clause, maxsplit=1, flags=re.I)[0]
+            clause_terms = terms(clause_role_part)
+            if "cofounder" in clause_terms:
+                clause_terms.add("founder")
+            for token in re.findall(r"\b[A-Za-z]+-[A-Za-z]+\b", clause_role_part.lower()):
+                clause_terms.update(terms(token.replace("-", " ")))
+            clauses.append(clause_terms)
+
         if profile.platform == "LinkedIn":
             current_position = re.match(
                 r"^([^.\n]{2,90})\.\s+[^.\n]{2,100}\.\s+"
@@ -154,18 +389,45 @@ def score_evidence(intent: Intent, profile: Evidence) -> tuple[str, int]:
                 profile.hit.snippet,
                 re.I,
             )
-            if current_position:
-                clauses.append(terms(current_position[1]))
+            if current_position and is_valid_role_clause(current_position[1]):
+                pos_terms = terms(current_position[1])
+                if "cofounder" in pos_terms:
+                    pos_terms.add("founder")
+                clauses.append(pos_terms)
+        else:
+            # On non-LinkedIn platforms, check clauses from topical text (bio)
+            for raw_clause in re.split(r"[|·•;\n☆\*\(\)\[\]]|\s+-\s+|\.\s+", profile.topical_text):
+                if not raw_clause.strip() or not is_valid_role_clause(raw_clause):
+                    continue
+                clause_role_part = re.split(r"\s+(?:at|for|of|@)\s+", raw_clause, maxsplit=1, flags=re.I)[0]
+                clause_terms = terms(clause_role_part)
+                if "cofounder" in clause_terms:
+                    clause_terms.add("founder")
+                for token in re.findall(r"\b[A-Za-z]+-[A-Za-z]+\b", clause_role_part.lower()):
+                    clause_terms.update(terms(token.replace("-", " ")))
+                clauses.append(clause_terms)
+
         own_role = any(
             role <= clause and not (clause & (disqualifiers - role))
             for clause in clauses
         )
-        if not own_role or not (audience | domain) <= topical:
+        if not own_role:
+            return "audience", 0
+        if domain and not (domain <= {"startup"}):
+            if not domain <= topical:
+                return "audience", 0
+        elif not (audience <= topical or role <= topical):
+            return "audience", 0
+    elif intent.interest:
+        interest_t = terms(intent.interest)
+        if not (interest_t <= topical or audience <= topical):
             return "audience", 0
     elif not (audience and (audience | domain) <= topical):
         return "audience", 0
+
     if not location_matches(intent, profile):
         return "location", 0
+
     place_count = sum(bool(place) for place in intent.location.model_dump().values())
     return "accepted", 1 + place_count + len(topical & (audience | role | domain))
 

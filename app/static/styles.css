@@ -546,6 +546,13 @@ h1 span {
   line-height: 1.5;
 }
 
+.profile-links-unavailable {
+  margin-top: .6rem;
+  font-size: .78rem;
+  font-style: italic;
+  color: var(--muted);
+}
+
 .profile-links { margin-top: .7rem; }
 
 .profile-links a {

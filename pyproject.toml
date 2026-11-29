@@ -2,6 +2,7 @@
 testpaths = ["tests"]
 pythonpath = ["."]
 markers = ["live: requires real provider credentials and spends quota"]
+addopts = "-p no:cacheprovider"
 
 [tool.ruff]
 target-version = "py312"

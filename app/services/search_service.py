@@ -30,17 +30,40 @@ class SearchIndex:
         self.cache: OrderedDict[str, tuple[float, tuple[SearchHit, ...], int]] = (
             OrderedDict()
         )
+        self._in_flight: dict[str, asyncio.Task[tuple[SearchHit, ...]]] = {}
 
     async def search(self, query: str) -> tuple[SearchHit, ...]:
         hits = self.cached_hits(query)
         if hits is not None:
             return hits
+
+        task = self._in_flight.get(query)
+        if task is None or task.done():
+            task = asyncio.create_task(self._execute_search(query))
+            self._in_flight[query] = task
+            task.add_done_callback(lambda t: self._on_task_done(query, t))
+
+        return await asyncio.shield(task)
+
+    def _on_task_done(
+        self, query: str, task: asyncio.Task[tuple[SearchHit, ...]]
+    ) -> None:
+        if self._in_flight.get(query) is task:
+            self._in_flight.pop(query, None)
+        if not task.cancelled():
+            task.exception()
+
+    async def _execute_search(self, query: str) -> tuple[SearchHit, ...]:
         async with self.slots:
             hits = self.cached_hits(query)
             if hits is not None:
                 return hits
             if self.provider == "serper":
                 data = await google_results(self.client, self.key, query)
+                if not isinstance(data, dict):
+                    raise ProviderError("invalid_search_results")
+                if "error" in data or ("message" in data and "organic" not in data):
+                    raise ProviderError("provider_error")
                 results = (
                     data.get("organic", [])
                     if "searchParameters" in data
@@ -61,6 +84,10 @@ class SearchIndex:
                         "text_decorations": "false",
                     },
                 )
+                if not isinstance(data, dict):
+                    raise ProviderError("invalid_search_results")
+                if "error" in data or ("message" in data and "web" not in data and "query" not in data):
+                    raise ProviderError("provider_error")
                 web = data.get("web")
                 results = web.get("results") if isinstance(web, dict) else None
                 if "web" not in data and isinstance(data.get("query"), dict):

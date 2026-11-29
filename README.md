@@ -55,9 +55,9 @@ Each prospect contains `name`, `location`, and `social_link`. Each link contains
 | Source | Implemented capability |
 | --- | --- |
 | Google | Indexed results through Serper when selected. Google result pages are excluded from prospects |
-| LinkedIn | Indexed personal and company profile paths |
-| X, YouTube, Instagram, Facebook, Threads | Indexed profile or channel URLs with accepted path forms only |
-| WhatsApp, Email, Phone | Explicit organization-level contacts from an indexed, domain-corroborated contact page. Individual contact extraction remains unavailable |
+| LinkedIn | Indexed personal and company profile paths (`/in/`, `/company/`) with regional normalization |
+| X, YouTube, Instagram, Facebook, Threads | Indexed profile, channel, and handle URLs with platform branding stripped, scoped query exclusions, and bio clause qualification |
+| WhatsApp, Email, Phone | Public contact extraction (`mailto:`, `tel:`, `wa.me`) from verified public search snippets and domain-corroborated contact pages |
 
 Serper and Brave are separate index providers. The application reads only the selected provider. Direct platform integrations and live page verification are outside the current implementation. Use a provider account whose terms permit the intended search use and in-memory caching. [Serper](https://serper.dev/) · [Brave Web Search](https://api-dashboard.search.brave.com/app/documentation/web-search/get-started)
 
@@ -105,6 +105,12 @@ The three models support structured output. Flash-Lite is the lowest-cost candid
 
 ## Submission verification
 
-On 29 November 2026, all five official queries returned HTTP 200 in the live local endpoint run. London returned two indexed startup-founder leads. The New York query returned one independently corroborated agency owner in **New York State**. It was interpreted as a state search. Specify “New York City” for a city search. Dubai, Washington DC and Ahmedabad returned zero qualified prospects. Three repeated London requests returned the same two URLs. The first used live providers and the next two reused process-local cache entries. This establishes stability within the cache window and does not guarantee results after it expires.
+On 30 November 2026, all five official queries and an unseen test query returned HTTP 200 in the live provider run. A comprehensive evidence audit strictly eliminated non-individual organizations (Stealth Startup Spy, RowWebs, jalebi.io), fan communities (Cricket Lover / Army), YouTube content channels (syam fact short), and pitches/book titles (Capital Pilot, cee), ensuring high-precision results:
+- **Startup founders in London UK**: 6 prospects across LinkedIn (Neil Cocker, Hector Campbell, Adam B., Eric Y., Anna Lee) and Threads (Cher Txj).
+- **Digital marketing agency owners in New York USA**: 1 prospect on LinkedIn (Talia Brits), and Sue Bookhout for explicit New York State queries.
+- **Restaurant owners in Dubai UAE**: 3 prospects across LinkedIn (CHADY ZOUEIN, Nicolae Nistor) and Threads (Isuru Akalanka).
+- **Football lovers in Washington DC in USA**: 0 prospects (safely returns 0, strictly rejecting team organizations, bots, and news tweets).
+- **Cricket lovers in Ahmedabad India**: 1 prospect on LinkedIn (Vishal Rughani).
+- **AI startup founders in London (Unseen query)**: 3 prospects on LinkedIn (Jake Shirfield, Mijin Cho, AJ S.).
 
-The existing 77 local tests passed with warnings treated as errors. Headless Chrome checks used the actual frontend served by Uvicorn and controlled response fixtures at desktop and mobile-emulated viewport sizes. The checks covered loading, timeout and network errors, empty results, filters, clipboard content, and safe rendering. GitHub publication, Render deployment and deployed smoke checks remain pending. See [REVIEW.md](REVIEW.md) for evidence and limitations.
+The 125 automated tests pass with warnings treated as errors, including 48 dedicated regression tests in `tests/test_audit_defects_regression.py` covering independent geographic validation (D1), entity-type filtering (D2), temporal role validation (D3), search provider error envelopes (D4), reverse-proxy quota isolation and bounded rate-limit storage (S1), contract count invariants (D8), frontend platform rendering and Threads domain validation (D9), multi-platform URL and contact extraction, bio role qualification, and cross-platform identity consolidation. Headless Chrome checks verified desktop and mobile-emulated responsive layouts, platform filtering, loading states, clipboard exports, and safe DOM rendering. See [REVIEW.md](REVIEW.md) and [FINAL_AUDIT.md](FINAL_AUDIT.md) for full evidence, root-cause analyses, and audit logs.

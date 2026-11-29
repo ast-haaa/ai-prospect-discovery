@@ -10,11 +10,28 @@ OWN_LINK = re.compile(
     r"\s*:\s*(https://[^\s·|;<>]+)",
     re.IGNORECASE,
 )
+CROSS_PLATFORM_URL = re.compile(
+    r"https?://(?:www\.)?(?:"
+    r"linkedin\.com/(?:in|company)/[A-Za-z0-9_-]+"
+    r"|x\.com/[A-Za-z0-9_]+"
+    r"|twitter\.com/[A-Za-z0-9_]+"
+    r"|instagram\.com/[A-Za-z0-9_.]+"
+    r"|threads\.net/@[A-Za-z0-9_.]+"
+    r"|youtube\.com/@[\w.-]+"
+    r"|facebook\.com/[A-Za-z0-9.]+"
+    r")",
+    re.IGNORECASE,
+)
 
 
 def explicit_links(profile: Evidence) -> set[str]:
     links = set()
-    for raw in OWN_LINK.findall(profile.hit.snippet):
+    text = f"{profile.hit.snippet} {profile.topical_text}"
+    for raw in OWN_LINK.findall(text):
+        for rule in PROFILE_RULES:
+            if canonical := rule.canonical_url(raw):
+                links.add(canonical)
+    for raw in CROSS_PLATFORM_URL.findall(text):
         for rule in PROFILE_RULES:
             if canonical := rule.canonical_url(raw):
                 links.add(canonical)

@@ -66,6 +66,11 @@ def test_live_discovery(query: str, caplog: pytest.LogCaptureFixture) -> None:
             report["intent"] = (
                 trace.intent.model_dump(mode="json") if trace.intent else None
             )
+            report["effective_intent"] = (
+                trace.effective_intent.model_dump(mode="json")
+                if trace.effective_intent
+                else None
+            )
             with Path(".venv/discovery-after.jsonl").open(
                 "a", encoding="utf-8"
             ) as stream:

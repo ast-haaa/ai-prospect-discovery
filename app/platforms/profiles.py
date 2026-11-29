@@ -79,13 +79,13 @@ PROFILE_RULES = (
     ProfileRule(
         "YouTube",
         "www.youtube.com",
-        frozenset({"youtube.com", "www.youtube.com"}),
-        re.compile(r"/(@[\w.-]{3,30}|channel/UC[A-Za-z0-9_-]{22})/?"),
+        frozenset({"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}),
+        re.compile(r"/(@[\w.-]{3,30}|channel/UC[A-Za-z0-9_-]{22})(?:/(?:videos|featured|about|shorts|streams|playlists|community))?/?"),
     ),
     ProfileRule(
         "Instagram",
         "www.instagram.com",
-        frozenset({"instagram.com", "www.instagram.com"}),
+        frozenset({"instagram.com", "www.instagram.com", "m.instagram.com"}),
         re.compile(r"/([A-Za-z0-9_.]{1,30})/?"),
         frozenset(
             {
@@ -99,6 +99,7 @@ PROFILE_RULES = (
                 "direct",
                 "privacy",
                 "developer",
+                "popular",
                 "tv",
                 ".",
                 "..",
@@ -108,8 +109,10 @@ PROFILE_RULES = (
     ProfileRule(
         "Facebook",
         "www.facebook.com",
-        frozenset({"facebook.com", "www.facebook.com"}),
-        re.compile(r"/([A-Za-z0-9.]{5,60})/?"),
+        frozenset({"facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com"}),
+        re.compile(
+            r"/([A-Za-z0-9.-]{3,60}|(?:p|people)/[A-Za-z0-9.-]+(?:/[0-9]+|-[0-9]+))/?",
+        ),
         frozenset(
             {
                 "watch",
@@ -122,7 +125,6 @@ PROFILE_RULES = (
                 "pages",
                 "public",
                 "profile.php",
-                "people",
                 "share",
                 "gaming",
                 "settings",
@@ -137,13 +139,17 @@ PROFILE_RULES = (
                 "messages",
                 "fundraisers",
                 "photo.php",
+                "videos",
+                "photos",
+                "posts",
+                "fb-answers",
             }
         ),
     ),
     ProfileRule(
         "Threads",
-        "www.threads.com",
-        frozenset({"threads.com", "www.threads.com", "threads.net", "www.threads.net"}),
+        "www.threads.net",
+        frozenset({"threads.net", "www.threads.net", "threads.com", "www.threads.com"}),
         re.compile(r"/(@[A-Za-z0-9_.]{1,30})/?"),
     ),
 )

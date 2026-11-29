@@ -1,3 +1,4 @@
+import ipaddress
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -77,6 +78,43 @@ async def invalid_request(
     return JSONResponse({"detail": "Invalid request body."}, status_code=422)
 
 
+def _parse_ip(
+    candidate: str | None,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    if not candidate:
+        return None
+    try:
+        return ipaddress.ip_address(candidate.strip())
+    except ValueError:
+        return None
+
+
+def get_client_id(request: Request) -> str:
+    host_ip = _parse_ip(request.client.host) if request.client else None
+    is_proxied = host_ip is None or host_ip.is_private or host_ip.is_loopback
+
+    if is_proxied:
+        # Render operates behind Cloudflare; cf-connecting-ip is stripped and overwritten by Cloudflare
+        cf_ip = _parse_ip(request.headers.get("cf-connecting-ip"))
+        if cf_ip:
+            return str(cf_ip)
+
+        true_ip = _parse_ip(request.headers.get("true-client-ip"))
+        if true_ip:
+            return str(true_ip)
+
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            for part in forwarded.split(","):
+                parsed = _parse_ip(part)
+                if parsed:
+                    return str(parsed)
+
+    if host_ip:
+        return str(host_ip)
+    return "127.0.0.1"
+
+
 def get_discovery_service(request: Request) -> ProspectService | None:
     return getattr(request.app.state, "discovery_service", None)
 
@@ -105,7 +143,8 @@ async def discover_prospects(
     budget: DiscoveryBudget | None = getattr(
         request.app.state, "discovery_budget", None
     )
-    if budget is not None and not budget.acquire():
+    client_id = get_client_id(request)
+    if budget is not None and not budget.acquire(client_id):
         raise HTTPException(
             429, "Discovery is busy. Try again shortly.", headers={"Retry-After": "5"}
         )

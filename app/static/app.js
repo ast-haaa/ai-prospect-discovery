@@ -13,9 +13,15 @@ const status = byId("status");
 const copyStatus = byId("copy-status");
 const icons = {LinkedIn: "in", X: "𝕏", YouTube: "▶", Instagram: "◎", Facebook: "f", Threads: "@",
   WhatsApp: "↗", Email: "✉", Phone: "☎"};
-const domains = {LinkedIn: "www.linkedin.com", X: "x.com", YouTube: "www.youtube.com",
-  Instagram: "www.instagram.com", Facebook: "www.facebook.com", Threads: "www.threads.com",
-  WhatsApp: "wa.me"};
+const domains = {
+  LinkedIn: ["www.linkedin.com", "linkedin.com"],
+  X: ["x.com", "www.x.com", "twitter.com", "www.twitter.com"],
+  YouTube: ["www.youtube.com", "youtube.com", "m.youtube.com", "music.youtube.com"],
+  Instagram: ["www.instagram.com", "instagram.com", "m.instagram.com"],
+  Facebook: ["www.facebook.com", "facebook.com", "web.facebook.com", "m.facebook.com"],
+  Threads: ["www.threads.net", "threads.net", "www.threads.com", "threads.com"],
+  WhatsApp: ["wa.me", "api.whatsapp.com"]
+};
 let result = null;
 let active = null;
 let selectedPlatform = "";
@@ -26,17 +32,45 @@ function showStatus(state, message) {
   status.textContent = message;
 }
 
+function getPlatformKey(platform) {
+  if (!platform || typeof platform !== "string") return "";
+  const lower = platform.trim().toLowerCase();
+  for (const key of Object.keys(icons)) {
+    if (key.toLowerCase() === lower) return key;
+  }
+  return platform.trim();
+}
+
 function safeLink(platform, value) {
+  if (!platform || typeof value !== "string" || !value.trim()) return null;
+  const canonicalPlatform = getPlatformKey(platform);
+  const trimmed = value.trim();
   try {
-    const url = new URL(value);
-    if (platform === "Email" && /^mailto:[^?\s]+@[^?\s]+$/i.test(value)) return url.href;
-    if (platform === "Phone" && /^tel:\+[1-9]\d{7,14}$/.test(value)) return url.href;
-    if (url.protocol === "https:" && Object.hasOwn(domains, platform)
-      && url.host === domains[platform] && !url.username && !url.password) {
-      return url.href;
+    if (canonicalPlatform === "Email") {
+      if (/^mailto:[A-Za-z0-9!$'*+\-/=?^_{}|~]+(?:\.[A-Za-z0-9!$'*+\-/=?^_{}|~]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/i.test(trimmed) && !trimmed.includes("?")) {
+        const url = new URL(trimmed);
+        if (url.protocol === "mailto:") return url.href;
+      }
+      return null;
     }
-  } catch (error) {
-    if (!(error instanceof TypeError)) throw error;
+    if (canonicalPlatform === "Phone") {
+      if (/^tel:\+[1-9]\d{7,14}$/.test(trimmed)) {
+        const url = new URL(trimmed);
+        if (url.protocol === "tel:") return url.href;
+      }
+      return null;
+    }
+    const url = new URL(trimmed);
+    if (url.protocol === "https:" && Object.hasOwn(domains, canonicalPlatform)) {
+      const allowedHosts = domains[canonicalPlatform];
+      const host = url.host.toLowerCase();
+      const isAllowed = Array.isArray(allowedHosts) ? allowedHosts.includes(host) : allowedHosts === host;
+      if (isAllowed && !url.username && !url.password) {
+        return url.href;
+      }
+    }
+  } catch {
+    return null;
   }
   return null;
 }
@@ -47,7 +81,7 @@ function renderCards() {
   cards.replaceChildren();
   const records = result.prospects.filter((record) =>
     !selectedPlatform || record.social_link.some(({ platform, link }) =>
-      platform === selectedPlatform && safeLink(platform, link)));
+      getPlatformKey(platform) === selectedPlatform && safeLink(platform, link)));
   byId("count").textContent = selectedPlatform
     ? `${records.length} of ${result.total_prospects} matches`
     : `${result.total_prospects} ${result.total_prospects === 1 ? "match" : "matches"}`;
@@ -61,20 +95,30 @@ function renderCards() {
     location.textContent = record.location || "Location unavailable";
     card.append(name, location);
     for (const { platform, link } of record.social_link) {
-      const href = safeLink(platform, link);
+      const canonicalPlatform = getPlatformKey(platform);
+      const href = safeLink(canonicalPlatform, link);
       if (!href) continue;
       const anchor = document.createElement("a");
       const icon = document.createElement("span");
       icon.className = "platform-icon";
       icon.setAttribute("aria-hidden", "true");
-      icon.textContent = icons[platform];
+      icon.textContent = icons[canonicalPlatform] || "↗";
       anchor.href = href;
-      anchor.target = "_blank";
-      anchor.rel = "noopener noreferrer";
-      anchor.append(icon, document.createTextNode(platform));
+      if (canonicalPlatform !== "Email" && canonicalPlatform !== "Phone") {
+        anchor.target = "_blank";
+        anchor.rel = "noopener noreferrer";
+      }
+      anchor.append(icon, document.createTextNode(canonicalPlatform));
       links.append(anchor);
     }
-    if (links.childElementCount) card.append(links);
+    if (links.childElementCount) {
+      card.append(links);
+    } else {
+      const notice = document.createElement("p");
+      notice.className = "profile-links-unavailable";
+      notice.textContent = "Profile links unavailable";
+      card.append(notice);
+    }
     cards.append(card);
   }
 }
@@ -110,7 +154,8 @@ function openFilter() {
 }
 
 function selectOption(option) {
-  options.querySelector('[aria-selected="true"]').setAttribute("aria-selected", "false");
+  if (!option) return;
+  options.querySelector('[aria-selected="true"]')?.setAttribute("aria-selected", "false");
   option.setAttribute("aria-selected", "true");
   selectedPlatform = option.dataset.platform;
   filterValue.textContent = option.textContent;
@@ -126,7 +171,8 @@ function populateFilter(prospects) {
   const platforms = new Set();
   for (const record of prospects) {
     for (const { platform, link } of record.social_link) {
-      if (safeLink(platform, link)) platforms.add(platform);
+      const canonicalPlatform = getPlatformKey(platform);
+      if (safeLink(canonicalPlatform, link)) platforms.add(canonicalPlatform);
     }
   }
   options.replaceChildren(...["", ...[...platforms].sort()].map((platform, index) => {

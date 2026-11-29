@@ -1,13 +1,15 @@
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from unicodedata import category
 
 from pydantic import (
     BaseModel,
     ConfigDict,
+    Field,
     StringConstraints,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 
 Query = Annotated[str, StringConstraints(min_length=1, max_length=300)]
@@ -81,5 +83,11 @@ class Prospect(ContractModel):
 class DiscoveryResponse(ContractModel):
     success: Literal[True] = True
     query: Query
-    total_prospects: int
+    total_prospects: Annotated[int, Field(ge=0)]
     prospects: list[Prospect]
+
+    @model_validator(mode="after")
+    def verify_count(self) -> Self:
+        if self.total_prospects != len(self.prospects):
+            raise ValueError("total_prospects must equal the number of prospects.")
+        return self

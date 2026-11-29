@@ -54,6 +54,17 @@ def ground_intent(query: str, intent: Intent) -> Intent:
         raise UnsupportedQuery
     text = normalized(query)
     location = intent.location
+
+    # Consistent geographical disambiguation for New York queries
+    q_lower = text.lower()
+    if "new york" in q_lower:
+        if "new york state" in q_lower or "nys" in q_lower.split():
+            location = location.model_copy(update={"city": None, "state": "New York", "country": location.country or "USA"})
+        elif "new york city" in q_lower or "nyc" in q_lower.split():
+            location = location.model_copy(update={"city": "New York City", "state": "New York", "country": location.country or "USA"})
+        else:
+            location = location.model_copy(update={"city": "New York City", "state": "New York", "country": location.country or "USA"})
+
     stated = location.city or location.state or location.country
     if stated and not matches_place(stated, query):
         label = normalized(stated)
@@ -103,7 +114,7 @@ def ground_intent(query: str, intent: Intent) -> Intent:
             and len(city_label.split()) <= len(normalized(location.city).split()) + 1
         ):
             continue
-        if not location.city and normalized(stated) != local:
+        if not location.city and normalized(stated) != local and not (location.state and matches_place(location.state, local)):
             continue
         if len(subject) > 100 or not terms(subject) & terms(intent.audience):
             continue
@@ -261,7 +272,7 @@ class DiscoveryPipeline:
                         rule,
                         phrases,
                         intent,
-                        professional_phrase if rule.platform == "LinkedIn" else "",
+                        professional_phrase,
                         trace,
                     )
                 )
@@ -453,12 +464,20 @@ class DiscoveryPipeline:
                 if profile is None:
                     continue
                 confirmation.extracted += 1
+                temporal_role = re.search(
+                    r"\b(?:former|ex[- ]?|previous|past|prior)\s+(?:co[- ]?)?(?:owner|founder|"
+                    + re.escape(claim.role)
+                    + r")\b",
+                    profile.headline,
+                    re.I,
+                )
+                score_reason, score_val = score_evidence(intent, profile)
                 if (
                     normalized(profile.name) != normalized(claim.name)
                     or normalized(profile.name) == normalized(claim.organization)
                     or not organization_matches(claim.organization, profile.headline)
-                    or f"former {claim.role}" in normalized(profile.headline)
-                    or score_evidence(intent, profile)[0] == "relevance"
+                    or temporal_role
+                    or score_reason == "relevance"
                 ):
                     confirmation.relevance += 1
                     continue
@@ -515,10 +534,6 @@ class DiscoveryPipeline:
                 if profile is None:
                     break
                 audit.extracted += 1
-                if intent.target_type == "individual" and rule.platform != "LinkedIn":
-                    # An opaque handle or channel can also represent a club.
-                    audit.relevance += 1
-                    break
                 reason, score = score_evidence(intent, profile)
                 if score:
                     ranked.append((score, profile))
@@ -541,14 +556,28 @@ class DiscoveryPipeline:
         trace: DiscoveryTrace | None,
     ) -> list[tuple[int, Evidence]] | None:
         scope = rule.search_site
+        suffix = ""
         if rule.platform == "LinkedIn":
             scope += "/company/" if intent.target_type == "business" else "/in/"
+        elif rule.platform in {"Threads", "YouTube"}:
+            scope += "/@"
+        elif rule.platform == "X":
+            suffix = " -inurl:status -inurl:statuses"
+        elif rule.platform == "Instagram":
+            suffix = " -inurl:p -inurl:reel -inurl:reels -inurl:stories"
+        elif rule.platform == "Facebook":
+            suffix = " -inurl:posts -inurl:photos -inurl:groups -inurl:videos -inurl:events"
+
         ranked = []
         completed = False
         missing: dict[str, Evidence] = {}
         scope_deadline = asyncio.get_running_loop().time() + 10
-        for variant in dict.fromkeys(filter(None, (professional_phrase, phrases))):
-            query = f"site:{scope} {variant}"
+        social_platforms = {"YouTube", "Instagram", "Facebook"}
+        selected_variant = (
+            phrases if rule.platform in social_platforms else (professional_phrase or phrases)
+        )
+        for variant in (selected_variant,):
+            query = f"site:{scope} {variant}{suffix}"
             audit = SearchTrace(rule.platform, query)
             if trace is not None:
                 trace.searches.append(audit)
@@ -586,7 +615,7 @@ class DiscoveryPipeline:
                     audit.audience += 1
                 elif reason == "location":
                     audit.location += 1
-                    if not profile.location and rule.platform == "LinkedIn":
+                    if not profile.location:
                         missing.setdefault(profile.url, profile)
                 else:
                     audit.relevance += 1
@@ -618,7 +647,12 @@ class DiscoveryPipeline:
         # Request a second excerpt for the same canonical account. Search hits and
         # excerpts never select a server-side network destination.
         place = intent.location.city or intent.location.state or intent.location.country
-        query = f'site:{rule.search_site}/in/ "{normalized(candidate.name)}"'
+        scope = rule.search_site
+        if rule.platform == "LinkedIn":
+            scope += "/in/"
+        elif rule.platform in {"Threads", "YouTube"}:
+            scope += "/@"
+        query = f'site:{scope} "{normalized(candidate.name)}"'
         if place:
             query += f' "{normalized(place)}"'
         query += " location"
