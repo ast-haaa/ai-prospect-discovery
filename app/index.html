@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prospect Discovery</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <nav class="navigation" aria-label="Main navigation">
+      <a class="brand" href="/"><span class="brand-icon" aria-hidden="true"></span>Prospect Discovery</a>
+      <a class="docs-link" href="/docs">API Docs</a>
+    </nav>
+  </header>
+  <main>
+    <section class="search" aria-labelledby="title">
+      <h1 id="title">Find the right people<span>.</span></h1>
+      <p>Describe an audience and location to discover relevant public profiles.</p>
+      <form id="search-form">
+        <label for="query">Who are you looking for?</label>
+        <div class="search-field">
+          <span class="search-icon" aria-hidden="true"></span>
+          <input id="query" name="query" type="text" maxlength="300" required
+            placeholder="e.g. Startup founders in London UK" autocomplete="off">
+          <button class="primary" type="submit">Discover Prospects</button>
+        </div>
+      </form>
+      <div class="example-section">
+        <p id="example-label">Try an example</p>
+        <div id="examples" class="examples" role="group" aria-labelledby="example-label">
+          <button type="button">Startup founders in London UK</button>
+          <button type="button">Digital marketing agency owners in New York USA</button>
+          <button type="button">Restaurant owners in Dubai UAE</button>
+          <button type="button">Football lovers in Washington DC in USA</button>
+          <button type="button">Cricket lovers in Ahmedabad India</button>
+        </div>
+      </div>
+    </section>
+    <section class="results" aria-label="Discovery results">
+      <p id="status" role="status" aria-live="polite"></p>
+      <div id="loading" class="cards" hidden aria-hidden="true"><div></div><div></div></div>
+      <div id="results" hidden>
+        <div class="result-head">
+          <div><h2 id="count"></h2><p>Profiles supported by public search-index evidence.</p></div>
+          <label>Platform <select id="filter"><option value="">All platforms</option></select></label>
+        </div>
+        <div class="cards" id="cards"></div>
+        <details class="json-panel">
+          <summary>JSON response</summary>
+          <div class="json-body">
+            <div class="json-tools">
+              <span id="copy-status" aria-live="polite"></span>
+              <button type="button" id="copy">Copy JSON</button>
+            </div>
+            <pre id="json"></pre>
+          </div>
+        </details>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

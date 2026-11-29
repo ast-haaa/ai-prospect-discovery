@@ -1,0 +1,668 @@
+import asyncio
+import logging
+import re
+from collections import OrderedDict
+from dataclasses import dataclass, field, replace
+from time import monotonic
+from typing import Protocol
+from unicodedata import normalize
+
+from app.platforms.profiles import PROFILE_RULES, ProfileRule
+from app.schemas import Prospect
+from app.services.deduplication_service import consolidate
+from app.services.llm_service import GeminiIntent
+from app.services.profile_extractor import Evidence, extract_profile
+from app.services.provider_http import ProviderError
+from app.services.query_service import Intent, validate_phrase
+from app.services.relevance_service import (
+    country_name,
+    location_matches,
+    matches_city,
+    matches_place,
+    normalized,
+    relevance,
+    score_evidence,
+    terms,
+)
+from app.services.search_service import SearchHit, SearchIndex
+from app.services.web_evidence import (
+    LeadershipEvidence,
+    leadership_evidence,
+    official_organization,
+    organization_contacts,
+    organization_matches,
+    web_host,
+    website_reference,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class ProspectService(Protocol):
+    async def discover(self, query: str) -> list[Prospect]: ...
+
+
+class UnsupportedQuery(Exception):
+    pass
+
+
+def ground_intent(query: str, intent: Intent) -> Intent:
+    """Preserve the literal qualifiers in a recognizable audience/location clause."""
+    if intent.target_type == "unsupported" or not intent.audience:
+        raise UnsupportedQuery
+    if not terms(intent.audience) & terms(query):
+        raise UnsupportedQuery
+    text = normalized(query)
+    location = intent.location
+    stated = location.city or location.state or location.country
+    if stated and not matches_place(stated, query):
+        label = normalized(stated)
+        if not label.endswith(" city") or not matches_place(
+            label.removesuffix(" city"), query
+        ):
+            raise UnsupportedQuery
+    if location.city and location.state and not matches_place(location.state, query):
+        location = location.model_copy(update={"state": None})
+    updates = {"location": location}
+    for divider in re.finditer(r"\s+in\s+", query, re.I):
+        if not stated:
+            continue
+        raw_subject = query[: divider.start()].strip()
+        subject, tail = normalized(raw_subject), normalized(query[divider.end() :])
+        if not tail:
+            continue
+        # Use the requested country when an explicit suffix disambiguates it.
+        country = location.country
+        country_labels = {
+            "us": "USA",
+            "usa": "USA",
+            "united states": "USA",
+            "united states of america": "USA",
+            "uk": "UK",
+            "united kingdom": "UK",
+            "uae": "UAE",
+            "united arab emirates": "UAE",
+            "india": "India",
+        }
+        local = tail
+        for label in sorted(country_labels, key=len, reverse=True):
+            if tail.endswith(f" {label}"):
+                country = country_labels[label]
+                local = tail.removesuffix(f" {label}").removesuffix(" in")
+                break
+        city_label = local
+        if (
+            location.state
+            and matches_place(location.state, local)
+            and not matches_place(stated, local)
+        ):
+            city_label = local.removesuffix(f" {normalized(location.state)}")
+        if location.city and not (
+            matches_city(location.city, location.state, city_label)
+            or matches_place(location.city, city_label)
+            and len(city_label.split()) <= len(normalized(location.city).split()) + 1
+        ):
+            continue
+        if not location.city and normalized(stated) != local:
+            continue
+        if len(subject) > 100 or not terms(subject) & terms(intent.audience):
+            continue
+        try:
+            audience = validate_phrase(raw_subject)
+        except ValueError:
+            continue
+        updates["audience"] = audience
+        updates["location"] = location.model_copy(update={"country": country})
+        last = subject.split()[-1]
+        role = last.removesuffix("s")
+        if role in {"owner", "founder"} and intent.target_type == "individual":
+            updates["profession"] = role
+            industry = subject.rpartition(" ")[0]
+            if industry and not industry.endswith(" co"):
+                updates["industry"] = validate_phrase(industry)
+        break
+    industry = normalized(updates.get("industry", intent.industry) or "")
+    if industry and len(industry) <= 93 and f" {industry} agency " in f" {text} ":
+        updates["industry"] = f"{industry} agency"
+    return intent.model_copy(update=updates)
+
+
+@dataclass
+class SearchTrace:
+    platform: str
+    query: str
+    raw: int = 0
+    normalized: int = 0
+    valid_urls: int = 0
+    extracted: int = 0
+    audience: int = 0
+    location: int = 0
+    relevance: int = 0
+    accepted: int = 0
+    enriched: int = 0
+    error: str | None = None
+
+
+@dataclass
+class DiscoveryTrace:
+    intent: Intent | None = None
+    effective_intent: Intent | None = None
+    intent_cached: bool = False
+    searches: list[SearchTrace] = field(default_factory=list)
+    deduplicated: int = 0
+    final: int = 0
+
+
+class DiscoveryPipeline:
+    def __init__(self, gemini: GeminiIntent, search: SearchIndex) -> None:
+        self.gemini = gemini
+        self.search = search
+        self.intent_cache: OrderedDict[str, tuple[float, Intent, Intent]] = (
+            OrderedDict()
+        )
+
+    async def query_intent(self, query: str, trace: DiscoveryTrace | None) -> Intent:
+        key = " ".join(normalize("NFKC", query).split())
+        cached = self.intent_cache.get(key)
+        if cached and cached[0] > monotonic():
+            self.intent_cache.move_to_end(key)
+            raw, effective = cached[1:]
+            if trace is not None:
+                trace.intent_cached = True
+        else:
+            raw = await self.gemini.extract(query)
+            if trace is not None:
+                trace.intent = raw
+            effective = ground_intent(query, raw)
+            self.intent_cache[key] = (monotonic() + 120, raw, effective)
+            self.intent_cache.move_to_end(key)
+            if len(self.intent_cache) > 128:
+                self.intent_cache.popitem(last=False)
+        if trace is not None:
+            trace.intent, trace.effective_intent = raw, effective
+        return effective
+
+    async def discover(
+        self, query: str, trace: DiscoveryTrace | None = None
+    ) -> list[Prospect]:
+        deadline = asyncio.get_running_loop().time() + 30
+        async with asyncio.timeout_at(deadline):
+            intent = await self.query_intent(query, trace)
+            primary_place = (
+                intent.location.city or intent.location.state or intent.location.country
+            )
+            state = intent.location.state
+            search_place = primary_place
+            if (
+                primary_place
+                and normalized(primary_place) == "washington"
+                and state
+                and matches_place("DC", state)
+            ):
+                search_place = "Washington DC"
+            # Quote phrases so only server-defined search operators are interpreted.
+            topic = " ".join(
+                filter(None, (intent.profession, intent.industry or intent.interest))
+            )
+            topic_words = list(
+                dict.fromkeys(
+                    word.removesuffix("s") if word.endswith("ers") else word
+                    for word in normalized(f"{topic} {intent.audience}").split()
+                )
+            )[:12]
+            phrases = " ".join(f'"{word}"' for word in topic_words)
+            if search_place:
+                phrases += f' "{normalized(search_place)}"'
+            professional_phrase = ""
+            if intent.profession or intent.industry:
+                domain = normalized(intent.industry or intent.interest or "").split()
+                audience = normalized(intent.audience).split()
+                role = [
+                    word.removesuffix("s") if word.endswith("ers") else word
+                    for word in normalized(intent.profession or "").split()
+                ]
+                role_terms = terms(intent.profession or "")
+                original = set(normalized(query).split())
+                domain = [
+                    word.removesuffix("s")
+                    if word.endswith("s") and word.removesuffix("s") in original
+                    else word
+                    for word in domain
+                ]
+                words = (
+                    domain
+                    + [
+                        word.removesuffix("s")
+                        if not role and word.endswith("ers")
+                        else word
+                        for word in audience
+                        if not terms(word) & role_terms
+                    ]
+                    + role
+                )
+                profile_phrase = " ".join(dict.fromkeys(words[:12]))
+                professional_phrase = f'"{profile_phrase}"'
+                if search_place:
+                    professional_phrase += f' "{normalized(search_place)}"'
+                if intent.location.country and primary_place != intent.location.country:
+                    professional_phrase += f' "{country_name(intent.location.country)}"'
+            interest_only = (
+                intent.interest and not intent.profession and not intent.industry
+            )
+            preferred = (
+                ("X", "YouTube", "Instagram") if interest_only else ("LinkedIn",)
+            )
+            rules = sorted(
+                PROFILE_RULES, key=lambda rule: rule.platform not in preferred
+            )
+            tasks = [
+                asyncio.create_task(
+                    self.search_platform(
+                        rule,
+                        phrases,
+                        intent,
+                        professional_phrase if rule.platform == "LinkedIn" else "",
+                        trace,
+                    )
+                )
+                for rule in rules
+            ]
+            try:
+                done, _ = await asyncio.wait(tasks, timeout=11)
+                results = [task.result() for task in tasks if task in done]
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+            available = [result for result in results if result is not None]
+            logger.info(
+                "discovery_coverage available=%s total=%s", len(available), len(tasks)
+            )
+            ranked = [profile for result in available for profile in result]
+            if not ranked:
+                try:
+                    async with asyncio.timeout_at(
+                        min(deadline - 0.1, asyncio.get_running_loop().time() + 8)
+                    ):
+                        ranked = await self.fallback(intent, query, search_place, trace)
+                except TimeoutError:
+                    logger.info("discovery_fallback_budget_exhausted")
+            if not available and not ranked:
+                raise ProviderError("all_searches_failed")
+            unified = consolidate(ranked)
+            if trace is not None:
+                trace.deduplicated = len(ranked) - len(unified)
+                trace.final = min(len(unified), 20)
+            return unified[:20]
+
+    async def audited_search(
+        self, query: str, label: str, trace: DiscoveryTrace | None
+    ) -> tuple[tuple[SearchHit, ...], SearchTrace]:
+        audit = SearchTrace(label, query)
+        if trace is not None:
+            trace.searches.append(audit)
+        try:
+            hits = await self.search.search(query)
+        except ProviderError as exc:
+            audit.error = str(exc)
+            return (), audit
+        except asyncio.CancelledError:
+            audit.error = "budget"
+            raise
+        audit.raw = self.search.raw_count(query)
+        audit.normalized = len(hits)
+        return hits, audit
+
+    async def fallback(
+        self,
+        intent: Intent,
+        original: str,
+        place: str | None,
+        trace: DiscoveryTrace | None,
+    ) -> list[tuple[int, Evidence]]:
+        if not place:
+            return []
+        roles = terms(original) & terms(
+            f"{intent.profession or ''} {intent.audience or ''}"
+        )
+        role = next((item for item in ("owner", "founder") if item in roles), None)
+        if role and intent.target_type == "individual":
+            industry = normalized(intent.industry or "") or " ".join(
+                word
+                for word in normalized(intent.audience or "").split()
+                if (terms(word) - {role}) & terms(original)
+            )
+            if industry:
+                return await self.leadership_search(
+                    intent, original, place, role, industry, trace
+                )
+        if intent.target_type == "business" and intent.industry:
+            return await self.business_search(intent, place, trace)
+        if intent.interest and not intent.profession and not intent.industry:
+            return await self.community_search(intent, place, trace)
+        return []
+
+    async def business_search(
+        self, intent: Intent, place: str, trace: DiscoveryTrace | None
+    ) -> list[tuple[int, Evidence]]:
+        industry = normalized(intent.industry or "")
+        query = f'"{industry}" "{normalized(place)}" company official website about'
+        hits, audit = await self.audited_search(query, "Business evidence", trace)
+        rule = next(rule for rule in PROFILE_RULES if rule.platform == "LinkedIn")
+        for hit in hits:
+            identity = official_organization(hit)
+            if identity is None or not terms(industry) <= terms(
+                f"{hit.title} {hit.snippet}"
+            ):
+                audit.relevance += 1
+                continue
+            organization, host = identity
+            audit.extracted += 1
+            profiles, check = await self.audited_search(
+                f'site:linkedin.com/company/ "{normalized(organization)}" "{host}"',
+                "Business verification",
+                trace,
+            )
+            verified = {}
+            for candidate in profiles:
+                check.valid_urls += bool(rule.canonical_url(candidate.url))
+                profile = extract_profile(rule, candidate)
+                if profile is None:
+                    continue
+                check.extracted += 1
+                if (
+                    "/company/" not in profile.url
+                    or normalized(profile.name) != normalized(organization)
+                    or not website_reference(candidate.snippet, host)
+                ):
+                    check.relevance += 1
+                    continue
+                if not location_matches(intent, profile):
+                    check.location += 1
+                    continue
+                verified[profile.url] = profile
+            if len(verified) != 1:
+                return []
+            profile = next(iter(verified.values()))
+            check.enriched += 1
+            contact_hits, _ = await self.audited_search(
+                f"site:{host} contact business email telephone whatsapp",
+                "Business contact evidence",
+                trace,
+            )
+            supported = [
+                (source, organization_contacts(source, organization, host))
+                for source in contact_hits
+            ]
+            contact_sources = tuple(source for source, links in supported if links)
+            contacts = tuple(link for _, links in supported for link in links)
+            return [
+                (
+                    8,
+                    replace(
+                        profile,
+                        corroboration=(hit, *contact_sources),
+                        business_contacts=contacts,
+                    ),
+                )
+            ]
+        return []
+
+    async def leadership_search(
+        self,
+        intent: Intent,
+        original: str,
+        place: str,
+        role: str,
+        industry: str,
+        trace: DiscoveryTrace | None,
+    ) -> list[tuple[int, Evidence]]:
+        if f" {industry} agency " in f" {normalized(original)} ":
+            industry += " agency"
+        lookup = f'"{industry}" "{role}" "{normalized(place)}" (leadership OR about OR interview)'
+        hits, audit = await self.audited_search(lookup, "Business evidence", trace)
+        claims: dict[tuple[str, str], list[LeadershipEvidence]] = {}
+        for hit in hits:
+            for claim in leadership_evidence(
+                hit, role=role, industry=industry, city=place
+            ):
+                key = (normalized(claim.name), normalized(claim.organization))
+                claims.setdefault(key, []).append(claim)
+        audit.extracted = len(claims)
+        audit.relevance = len(hits) - min(
+            len(hits), len({claim.hit for group in claims.values() for claim in group})
+        )
+        rule = next(rule for rule in PROFILE_RULES if rule.platform == "LinkedIn")
+
+        async def verify(
+            group: list[LeadershipEvidence],
+        ) -> tuple[int, Evidence] | None:
+            claim = group[0]
+            query = (
+                f'site:{rule.search_site}/in/ "{normalized(claim.name)}" '
+                f'"{normalized(claim.organization)}"'
+            )
+            profiles, confirmation = await self.audited_search(
+                query, "Leadership verification", trace
+            )
+            verified: dict[str, tuple[int, Evidence]] = {}
+            for hit in profiles:
+                confirmation.valid_urls += bool(rule.canonical_url(hit.url))
+                profile = extract_profile(rule, hit)
+                if profile is None:
+                    continue
+                confirmation.extracted += 1
+                if (
+                    normalized(profile.name) != normalized(claim.name)
+                    or normalized(profile.name) == normalized(claim.organization)
+                    or not organization_matches(claim.organization, profile.headline)
+                    or f"former {claim.role}" in normalized(profile.headline)
+                    or score_evidence(intent, profile)[0] == "relevance"
+                ):
+                    confirmation.relevance += 1
+                    continue
+                # Keep the profile's observed location. An organization's office
+                # or venue location does not resolve the individual's location.
+                if not location_matches(intent, profile):
+                    confirmation.location += 1
+                    continue
+                verified[profile.url] = (
+                    8,
+                    replace(
+                        profile,
+                        corroboration=tuple(dict.fromkeys(item.hit for item in group)),
+                    ),
+                )
+            if len(verified) == 1:
+                confirmation.enriched += 1
+                return next(iter(verified.values()))
+            if verified:
+                confirmation.relevance += len(verified)
+            return None
+
+        groups = []
+        for group in claims.values():
+            official = any(
+                normalized(identity[0]) == normalized(claim.organization)
+                for claim in group
+                if (identity := official_organization(claim.hit)) is not None
+            )
+            domains = {
+                ".".join(host.split(".")[-2:])
+                for claim in group
+                if (host := web_host(claim.hit.url))
+            }
+            if official or len(domains) >= 2:
+                groups.append(group)
+            else:
+                audit.relevance += 1
+        checks = await asyncio.gather(*(verify(group) for group in groups[:2]))
+        return [check for check in checks if check is not None]
+
+    async def community_search(
+        self, intent: Intent, place: str, trace: DiscoveryTrace | None
+    ) -> list[tuple[int, Evidence]]:
+        query = f'"{normalized(intent.interest or "")}" "{normalized(place)}" (club OR community OR creator)'
+        hits, audit = await self.audited_search(query, "Community evidence", trace)
+        ranked = []
+        for hit in hits:
+            for rule in PROFILE_RULES:
+                if not rule.canonical_url(hit.url):
+                    continue
+                audit.valid_urls += 1
+                profile = extract_profile(rule, hit)
+                if profile is None:
+                    break
+                audit.extracted += 1
+                if intent.target_type == "individual" and rule.platform != "LinkedIn":
+                    # An opaque handle or channel can also represent a club.
+                    audit.relevance += 1
+                    break
+                reason, score = score_evidence(intent, profile)
+                if score:
+                    ranked.append((score, profile))
+                    audit.accepted += 1
+                elif reason == "audience":
+                    audit.audience += 1
+                elif reason == "location":
+                    audit.location += 1
+                else:
+                    audit.relevance += 1
+                break
+        return ranked
+
+    async def search_platform(
+        self,
+        rule: ProfileRule,
+        phrases: str,
+        intent: Intent,
+        professional_phrase: str,
+        trace: DiscoveryTrace | None,
+    ) -> list[tuple[int, Evidence]] | None:
+        scope = rule.search_site
+        if rule.platform == "LinkedIn":
+            scope += "/company/" if intent.target_type == "business" else "/in/"
+        ranked = []
+        completed = False
+        missing: dict[str, Evidence] = {}
+        scope_deadline = asyncio.get_running_loop().time() + 10
+        for variant in dict.fromkeys(filter(None, (professional_phrase, phrases))):
+            query = f"site:{scope} {variant}"
+            audit = SearchTrace(rule.platform, query)
+            if trace is not None:
+                trace.searches.append(audit)
+            try:
+                async with asyncio.timeout_at(scope_deadline):
+                    hits = await self.search.search(query)
+            except TimeoutError:
+                audit.error = "scope_budget"
+                break
+            except ProviderError as exc:
+                audit.error = str(exc)
+                logger.warning(
+                    "search_failed platform=%s reason=%s", rule.platform, exc
+                )
+                continue
+            except asyncio.CancelledError:
+                audit.error = "budget"
+                raise
+            completed = True
+            audit.raw = self.search.raw_count(query)
+            audit.normalized = len(hits)
+            for hit in hits:
+                if not rule.canonical_url(hit.url):
+                    continue
+                audit.valid_urls += 1
+                profile = extract_profile(rule, hit)
+                if profile is None:
+                    continue
+                audit.extracted += 1
+                reason, score = score_evidence(intent, profile)
+                if score:
+                    audit.accepted += 1
+                    ranked.append((score, profile))
+                elif reason == "audience":
+                    audit.audience += 1
+                elif reason == "location":
+                    audit.location += 1
+                    if not profile.location and rule.platform == "LinkedIn":
+                        missing.setdefault(profile.url, profile)
+                else:
+                    audit.relevance += 1
+            if ranked:
+                break
+        if not completed:
+            return None
+        if not ranked and missing:
+            try:
+                async with asyncio.timeout_at(scope_deadline):
+                    checks = await asyncio.gather(
+                        *(
+                            self.verify_location(rule, intent, p, trace)
+                            for p in list(missing.values())[:2]
+                        )
+                    )
+                    ranked.extend(check for check in checks if check is not None)
+            except TimeoutError:
+                logger.info("location_verification_budget platform=%s", rule.platform)
+        return ranked
+
+    async def verify_location(
+        self,
+        rule: ProfileRule,
+        intent: Intent,
+        candidate: Evidence,
+        trace: DiscoveryTrace | None,
+    ) -> tuple[int, Evidence] | None:
+        # Request a second excerpt for the same canonical account. Search hits and
+        # excerpts never select a server-side network destination.
+        place = intent.location.city or intent.location.state or intent.location.country
+        query = f'site:{rule.search_site}/in/ "{normalized(candidate.name)}"'
+        if place:
+            query += f' "{normalized(place)}"'
+        query += " location"
+        audit = SearchTrace(rule.platform, query)
+        if trace is not None:
+            trace.searches.append(audit)
+        try:
+            hits = await self.search.search(query)
+        except ProviderError as exc:
+            audit.error = str(exc)
+            return None
+        audit.raw = self.search.raw_count(query)
+        audit.normalized = len(hits)
+        observed: dict[str, Evidence] = {}
+        for hit in hits:
+            canonical = rule.canonical_url(hit.url)
+            if canonical:
+                audit.valid_urls += 1
+            if canonical != candidate.url:
+                continue
+            evidence = extract_profile(rule, hit)
+            if evidence is None:
+                continue
+            audit.extracted += 1
+            if (
+                normalized(evidence.name) != normalized(candidate.name)
+                or not evidence.location
+            ):
+                continue
+            if "working on opening" in normalized(hit.snippet) and "owner" in terms(
+                f"{intent.audience or ''} {intent.profession or ''}"
+            ):
+                return None
+            observed.setdefault(normalized(evidence.location), evidence)
+        if len(observed) != 1:
+            return None
+        location_evidence = next(iter(observed.values()))
+        enriched = replace(
+            candidate,
+            location=location_evidence.location,
+            corroboration=(*candidate.corroboration, location_evidence.hit),
+        )
+        if score := relevance(intent, enriched):
+            audit.enriched += 1
+            return score, enriched
+        audit.location += 1
+        return None
