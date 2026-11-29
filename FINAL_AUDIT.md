@@ -8,7 +8,7 @@
 
 Targeted fixes for confirmed defects D1 (Geographic Validation), D2 (Entity-Type Validation), D3 (Current Professional Role Validation), D4 (Search Provider Error Envelopes), S1 (Per-Client Quota Isolation & Trusted Proxy), D8 (Contract Count Invariants), and the **Multi-Platform Discovery Limitation** have been implemented, verified with regression tests, and confirmed against live providers.
 
-FastAPI, Gemini intent extraction, Google-index discovery through Serper, the strict response contract, and the browser interface work locally. The 125 automated tests pass with `-W error` (including 48 dedicated regression tests). In the final evidence-audited live run, non-individual organizations, media/curation accounts, second-person pitches, and tweet post-bleed false positives were strictly eliminated, delivering authentic, evidence-verified multi-platform prospects:
+FastAPI, Gemini intent extraction, Google-index discovery through Serper, the strict response contract, and the browser interface work locally. The 128 automated tests pass with `-W error` (including 51 dedicated regression tests). In the final evidence-audited live run, non-individual organizations, media/curation accounts, second-person pitches, and tweet post-bleed false positives were strictly eliminated, delivering authentic, evidence-verified multi-platform prospects:
 - **London**: 6 prospects across LinkedIn and Threads (Neil Cocker, Hector Campbell, Adam B., Eric Y., Anna Lee on LinkedIn; Cher Txj on Threads).
 - **New York**: 1 prospect on LinkedIn (Talia Brits), and Sue Bookhout for explicit state queries.
 - **Dubai**: 3 prospects across LinkedIn and Threads (CHADY ZOUEIN, Nicolae Nistor on LinkedIn; Isuru Akalanka on Threads).
@@ -118,6 +118,10 @@ In response to the audit request, every single candidate returned across the pre
 - **syam fact short** (`https://www.youtube.com/@syam_fact_short`): Title: `syam fact short`. **Classification: YOUTUBE CONTENT CHANNEL**. Rejected: `fact`, `short`, `shorts` indicate a media/shorts channel, not an individual.
 - **Capital Pilot** (`https://x.com/capitalpilot`): Title: `Capital Pilot - Investability Ratings Agency`. Snippet: `If you're a startup founder how do you approach...`. **Classification: RATINGS AGENCY**. Rejected: Title names an agency; clause is a hypothetical second-person address ("If you're a startup founder...").
 - **cee** (`https://x.com/cee`): Title: `cee - Carlos Espinal`. Snippet: `... startup founder's guide to all things fundraising. This book ...`. **Classification: VENTURE CAPITAL PARTNER**. Rejected: Partner at Seedcamp; snippet clause is a book title ("startup founder's guide").
+- **Founder and Lightning** (`https://www.facebook.com/founderandlightning`): Title: `Founder and Lightning | London`. Snippet: `We work with founders who are looking to build something new and transformative. If you're looking to start your own business...`. **Classification: ORGANIZATION / VENTURE STUDIO**. Rejected: Venture builder / tech studio; clause `"We work with founders"` is a sales pitch to clients, not an individual founder.
+- **Founder Diaries** (`https://www.instagram.com/thelondonfounder`): Title: `Founder Diaries (@thelondonfounder) - Agi`. Snippet: `Founder Diaries. Entrepreneur. We keep it real here BTS of building @breadandbutterapp 📧 thelondonfounder@gmail.com. London, UK`. **Classification: CONTENT BRAND / MEDIA PUBLICATION**. Rejected: Media/content brand name (`Diaries`); the individual creator is `Agi`, not "Founder Diaries".
+- **Brandon Carter Victory Vlogs** (`https://www.youtube.com/@brandoncartervictoryvlogs264`): Title: `Brandon Carter "Victory Vlogs"`. Snippet: `Brandon Carter is an entrepreneur and the CEO and founder of BroLaboratories, a successful sports supplement company...`. **Classification: VLOG MEDIA CHANNEL / US CREATOR**. Rejected: Video vlog channel name (`Vlogs`); creator is based in the United States (Miami/New York), not London.
+- **Dubai Event Photographer** (`https://www.youtube.com/@dubaieventphotographer`): Title: `Dubai Event Photographer`. Snippet: `Professional event photographer in Dubai offering corporate and event photography services`. **Classification: GENERIC ROLE / SERVICE TITLE**. Rejected: Profile name consists entirely of query keywords (`Dubai` + `Event` + `Photographer`) without an authentic human personal name.
 - **Ananthu Raj** (`https://www.linkedin.com/in/ananthu-raj-01635a419`): Title: `Ananthu Raj - Executive Chef`. Snippet: `Executive Chef... restaurant owner. *Planning and directing food preparation ...`. **Classification: EXECUTIVE CHEF (NOT OWNER)**. Rejected: Headline explicitly declares a non-owner employee profession (`Executive Chef`); resume bullet point refers to working with the restaurant owner.
 - **Phazaell** (`https://x.com/phazaell`): Title: `Phazaell - The Truthsayer`. Snippet: `... The restaurant owner ... 2 luxury boats randomly catch fire in Dubai ...`. **Classification: COMMENTATOR / TWEET POST**. Rejected: Third-person definite article ("The restaurant owner") in post history quoting news.
 
@@ -215,6 +219,40 @@ Following the initial platform improvements, YouTube, Instagram, and Facebook re
   - `live_youtube_filtered.png`: Displays only YouTube prospects (`Scott Bryant`, `Brandon Carter Victory Vlogs`).
   - `live_instagram_filtered.png`: Displays only Instagram prospects (`Wildcat Fitness`, `London Williams`, `Personal Trainer London`).
   - `live_facebook_filtered.png`: Displays Facebook prospect (`Personal Trainer fitness london`).
+
+### MP4. Targeted Public Professional Contact Discovery Audit (Email, Phone, WhatsApp)
+
+In accordance with §§3, 4.4, and 5 of the assignment, a dedicated audit of public contact discovery, normalization, validation, and identity attribution was performed:
+
+#### 1. Discovery and Extraction Rules
+- **Public Email (`mailto:`)**:
+  - *Pattern*: `(?:^|[\s:;•·|,/(])(?:contact|email|inquiries|enquiries|mgmt|booking|bookings|📧|✉️)\s*[:\s-]?\s*([A-Za-z0-9_.+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9-.]+)`
+  - *Domain Allowlist/Denylist*: Platform domains (`x.com`, `instagram.com`, `facebook.com`, `threads.net`, `youtube.com`, `linkedin.com`, `google.com`) and generic service local-parts (`support`, `help`, `info`, `admin`, `terms`, `privacy`, `jobs`) are rejected on individual profiles to prevent attributing platform support addresses to individuals.
+  - *Validation*: Validated through `SocialLink.safe_output_link` requiring strict RFC 5322 address syntax without URI query parameters (`?subject=...`).
+- **Public Phone (`tel:`)**:
+  - *Pattern*: `(?:^|[\s:;•·|,/(])(?:personal|direct|mobile|cell|phone|tel|call|telephone|📞|📱)\s*[:\s-]?\s*(\+[1-9][0-9]{7,14})`
+  - *Format*: Strict international E.164 format (`+[1-9][0-9]{7,14}`).
+  - *No WhatsApp Inference*: Phone numbers are strictly emitted under `platform: "Phone"`. The system **never** infers WhatsApp availability from a phone number unless explicit WhatsApp evidence exists.
+- **Public WhatsApp (`https://wa.me/`)**:
+  - *Pattern*: `(?:^|[\s:;•·|,/(])(?:whatsapp|wa\.me|wa|💬)\s*[:\s-]?\s*(?:https?:\/\/)?(?:wa\.me\/|api\.whatsapp\.com\/send\?phone=)?\+?([1-9][0-9]{7,14})`
+  - *Normalization*: Explicit `wa.me/` URLs, `api.whatsapp.com` links, or numbers labeled with `whatsapp` or `wa` are normalized to canonical `https://wa.me/<digits>` (8 to 15 digits).
+  - *Validation*: Validated through `SocialLink.safe_output_link` requiring `https://wa.me/[1-9][0-9]{7,14}`.
+
+#### 2. Identity Attribution and Isolation
+- **Organization vs Individual Isolation**:
+  - Individual searches (`target_type == "individual"`) extract contact information strictly from that candidate's personal profile bio snippet.
+  - Organization contact extraction (`app/services/web_evidence.py::organization_contacts`) executes **only** for explicit business requests (`target_type == "business"`) where the company's verified domain publishes a matching `/contact` page.
+  - Corporate office inboxes (`hello@`, `info@`, `sales@`) and office telephone numbers are **never** attached to individual professionals or employees.
+- **No Contact Guessing or Fabrication**:
+  - Contacts are emitted only when explicitly present in verified indexed snippets.
+  - No synthetic email permutation or phone generation is permitted.
+
+#### 3. API Serialization and Frontend Rendering
+- **API Serialization**: Verified Pydantic output serialization conforms to `schemas.py::SocialLink` with platform labels `Email`, `Phone`, and `WhatsApp`.
+- **Frontend Clickable Rendering (`app/static/app.js`)**:
+  - `Email`: Renders `📧 Email` link with `href="mailto:..."`. `target="_blank"` is omitted to ensure seamless integration with local mail clients.
+  - `Phone`: Renders `📞 Phone` link with `href="tel:..."`. `target="_blank"` is omitted to allow native dialer launch.
+  - `WhatsApp`: Renders `💬 WhatsApp` link with `href="https://wa.me/..."` and `target="_blank" rel="noopener noreferrer"` for secure external tab navigation.
 
 ## Assignment compliance matrix
 

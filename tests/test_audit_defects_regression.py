@@ -21,6 +21,7 @@ from app.services.provider_http import ProviderError
 from app.services.query_service import Intent, Location
 from app.services.relevance_service import location_matches, score_evidence
 from app.services.search_service import SearchHit, SearchIndex
+from app.services.web_evidence import organization_contacts
 from app.utils.rate_limit import DiscoveryBudget
 
 
@@ -1228,3 +1229,159 @@ def test_frontend_app_js_platform_domains_and_icons_contract():
     # safeLink must handle case-insensitivity and domain arrays
     assert "getPlatformKey" in app_js
     assert "profile-links-unavailable" in app_js
+
+
+def test_entity_rejection_for_flagged_candidates_on_individual_queries():
+    """Verify specific organization/media/descriptor accounts are strictly rejected for individual requests."""
+    intent_founder = Intent(
+        audience="Startup founders",
+        location=Location(city="London", state=None, country="UK"),
+        target_type="individual",
+        profession="founder",
+        interest=None,
+        industry="technology",
+    )
+    intent_trainer = Intent(
+        audience="Fitness trainers",
+        location=Location(city="London", state=None, country="UK"),
+        target_type="individual",
+        profession="fitness trainer",
+        interest=None,
+        industry=None,
+    )
+    intent_photo = Intent(
+        audience="Photographers",
+        location=Location(city="Dubai", state=None, country="UAE"),
+        target_type="individual",
+        profession="photographer",
+        interest=None,
+        industry=None,
+    )
+
+    fb_rule = next(r for r in PROFILE_RULES if r.platform == "Facebook")
+    ig_rule = next(r for r in PROFILE_RULES if r.platform == "Instagram")
+    yt_rule = next(r for r in PROFILE_RULES if r.platform == "YouTube")
+
+    # 1. Founder and Lightning (Venture studio / corporate page on Facebook)
+    p_fnl = extract_profile(
+        fb_rule,
+        SearchHit(
+            url="https://www.facebook.com/founderandlightning",
+            title="Founder and Lightning | London",
+            snippet="We work with founders who are looking to build something new and transformative. If you're looking to start your own business",
+            source="serper",
+        ),
+    )
+    assert p_fnl is not None
+    reason, score = score_evidence(intent_founder, p_fnl)
+    assert score == 0, "Founder and Lightning must be rejected as an organization for individual query"
+
+    # 2. Founder Diaries (Media / content brand on Instagram)
+    p_diaries = extract_profile(
+        ig_rule,
+        SearchHit(
+            url="https://www.instagram.com/thelondonfounder",
+            title="Founder Diaries (@thelondonfounder) • Instagram",
+            snippet="Founder Diaries. Entrepreneur. We keep it real here BTS of building @breadandbutterapp. London, UK.",
+            source="serper",
+        ),
+    )
+    assert p_diaries is not None
+    reason, score = score_evidence(intent_founder, p_diaries)
+    assert score == 0, "Founder Diaries must be rejected as a content brand for individual query"
+
+    # 3. Brandon Carter Victory Vlogs (Vlog channel / US-based creator)
+    p_brandon = extract_profile(
+        yt_rule,
+        SearchHit(
+            url="https://www.youtube.com/@brandoncartervictoryvlogs264",
+            title='Brandon Carter "Victory Vlogs"',
+            snippet="Brandon Carter is an entrepreneur and the CEO and founder of BroLaboratories, a successful sports supplement company. London workout.",
+            source="serper",
+        ),
+    )
+    assert p_brandon is not None
+    reason, score = score_evidence(intent_trainer, p_brandon)
+    assert score == 0, "Brandon Carter Victory Vlogs must be rejected as a vlog channel for individual query"
+
+    # 4. Dubai Event Photographer (Pure query/role descriptor without personal name)
+    p_dubai_photo = extract_profile(
+        yt_rule,
+        SearchHit(
+            url="https://www.youtube.com/@dubaieventphotographer",
+            title="Dubai Event Photographer",
+            snippet="Professional event photographer in Dubai offering corporate and event photography services.",
+            source="serper",
+        ),
+    )
+    assert p_dubai_photo is not None
+    reason, score = score_evidence(intent_photo, p_dubai_photo)
+    assert score == 0, "Dubai Event Photographer must be rejected as a pure role/service title for individual query"
+
+
+def test_contact_discovery_email_phone_whatsapp_independent_verification():
+    """Verify independent extraction, normalization, and validation of Email, Phone, and WhatsApp."""
+    # 1. Email with emoji prefix
+    snippet_email = "Founder & CEO. Based in London. 📧 alex.founder@startupgrowth.com. For bookings only."
+    contacts = extract_contacts_from_snippet(snippet_email)
+    assert len(contacts) == 1
+    assert contacts[0].platform == "Email"
+    assert contacts[0].link == "mailto:alex.founder@startupgrowth.com"
+
+    # 2. Rejects generic organizational inboxes on personal profile
+    snippet_generic = "London fitness coach. Email: info@fitnesshub.com or support@fitnesshub.com"
+    assert extract_contacts_from_snippet(snippet_generic) == ()
+
+    # 3. Rejects platform domains
+    snippet_platform = "Follow me! Contact: alex@instagram.com or bookings@threads.net"
+    assert extract_contacts_from_snippet(snippet_platform) == ()
+
+    # 4. Phone with direct keyword and E.164 normalization
+    snippet_phone = "Personal Trainer London. Personal Tel: +442079460912. Call for consultations."
+    contacts_phone = extract_contacts_from_snippet(snippet_phone)
+    assert len(contacts_phone) == 1
+    assert contacts_phone[0].platform == "Phone"
+    assert contacts_phone[0].link == "tel:+442079460912"
+
+    # 5. WhatsApp never inferred from plain phone number
+    assert not any(c.platform == "WhatsApp" for c in contacts_phone)
+
+    # 6. WhatsApp explicitly published
+    snippet_wa = "Dubai Photographer. WhatsApp: +971501234567 or wa.me/971501234567 for bookings."
+    contacts_wa = extract_contacts_from_snippet(snippet_wa)
+    assert any(c.platform == "WhatsApp" and c.link == "https://wa.me/971501234567" for c in contacts_wa)
+
+    # 7. WhatsApp with slash delimiter
+    snippet_wa_slash = "Wedding photographer in London. Call/Whatsapp+447911123456"
+    contacts_wa_slash = extract_contacts_from_snippet(snippet_wa_slash)
+    assert any(c.platform == "WhatsApp" and c.link == "https://wa.me/447911123456" for c in contacts_wa_slash)
+
+
+def test_contact_attribution_isolation_between_organization_and_individual():
+    """Verify organization contacts are never attached to individual prospects."""
+    # An organization contact hit
+    hit = SearchHit(
+        url="https://acmedigital.com/contact-us",
+        title="Contact Acme Digital Agency",
+        snippet="Business email: hello@acmedigital.com · Business phone: +12125550199 · Business whatsapp: https://wa.me/12125550199",
+        source="serper",
+    )
+    contacts = organization_contacts(hit, "Acme Digital Agency", "acmedigital.com")
+    assert len(contacts) == 3
+    assert {c.platform for c in contacts} == {"Email", "Phone", "WhatsApp"}
+
+    # Individual prospect consolidation never inherits organization contacts unless verified
+    person_evidence = Evidence(
+        name="John Doe",
+        location="New York, NY",
+        platform="LinkedIn",
+        url="https://www.linkedin.com/in/johndoe",
+        hit=SearchHit(url="https://www.linkedin.com/in/johndoe", title="John Doe - Owner", snippet="Owner at Acme Digital Agency", source="serper"),
+        topical_text="Owner at Acme Digital Agency",
+        headline="Owner",
+        business_contacts=(),  # Person has no personal contacts in snippet
+    )
+    prospects = consolidate([(10, person_evidence)])
+    assert len(prospects) == 1
+    # Verify no contacts attached to the person
+    assert [link.platform for link in prospects[0].social_link] == ["LinkedIn"]

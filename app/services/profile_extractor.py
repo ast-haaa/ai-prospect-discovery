@@ -53,7 +53,7 @@ def extract_contacts_from_snippet(snippet: str) -> tuple[SocialLink, ...]:
     links: list[SocialLink] = []
     # Public Email
     for m in re.finditer(
-        r"\b(?:contact|email|inquiries|enquiries|mgmt|booking)\s*[:\s]\s*([A-Za-z0-9_.+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9-.]+)\b",
+        r"(?:^|[\s:;•·|,/(])(?:contact|email|inquiries|enquiries|mgmt|booking|bookings|📧|✉️)\s*[:\s-]?\s*([A-Za-z0-9_.+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9-.]+)\b",
         snippet,
         re.I,
     ):
@@ -69,7 +69,7 @@ def extract_contacts_from_snippet(snippet: str) -> tuple[SocialLink, ...]:
                     pass
     # Public Phone
     for m in re.finditer(
-        r"\b(?:personal|direct|mobile|cell|phone|tel|call)\s*[:\s]\s*(\+[1-9][0-9]{7,14})\b",
+        r"(?:^|[\s:;•·|,/(])(?:personal|direct|mobile|cell|phone|tel|call|telephone|📞|📱)\s*[:\s-]?\s*(\+[1-9][0-9]{7,14})\b",
         snippet,
         re.I,
     ):
@@ -80,7 +80,7 @@ def extract_contacts_from_snippet(snippet: str) -> tuple[SocialLink, ...]:
             pass
     # Public WhatsApp
     for m in re.finditer(
-        r"\b(?:whatsapp|wa\.me)\s*[:\s]?\s*(?:https?:\/\/)?(?:wa\.me\/|api\.whatsapp\.com\/send\?phone=)?([1-9][0-9]{7,14})\b",
+        r"(?:^|[\s:;•·|,/(])(?:whatsapp|wa\.me|wa|💬)\s*[:\s-]?\s*(?:https?:\/\/)?(?:wa\.me\/|api\.whatsapp\.com\/send\?phone=)?\+?([1-9][0-9]{7,14})\b",
         snippet,
         re.I,
     ):

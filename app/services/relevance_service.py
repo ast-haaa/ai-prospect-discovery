@@ -259,10 +259,30 @@ def score_evidence(intent: Intent, profile: Evidence) -> tuple[str, int]:
             "league", "group", "fans", "enthusiasts", "supporters", "podcast",
             "magazine", "agency", "company", "co", "inc", "llc", "ltd", "corp",
             "corporation", "store", "shop", "restaurant", "cafe", "bistro",
-            "studio", "enterprises", "solutions", "services", "official",
+            "studio", "studios", "enterprises", "solutions", "services", "official",
             "spy", "tracker", "newsletter", "radar", "bot", "ratings",
+            "venture", "ventures", "capital", "partners", "holdings", "builder", "builders",
+            "diaries", "diarie", "diary", "vlog", "vlogs", "channel", "lightning",
+            "startup", "startups", "media", "press", "news",
+            "tech", "technologies", "software", "app", "platform",
+            "lab", "labs", "hub", "hubs", "systems", "brand", "brands",
         }
         if name_t & org_terms:
+            return "relevance", 0
+
+        # Disqualify names that consist entirely of role, query, and geographical terms without personal names
+        query_and_geo_terms = (
+            terms(intent.audience or "")
+            | terms(intent.profession or "")
+            | terms(intent.location.city or "")
+            | terms(intent.location.country or "")
+            | {
+                "event", "events", "photo", "photos", "photography", "photographer",
+                "fitness", "personal", "trainer", "trainers", "coach", "expert",
+                "food", "foodie", "cricket", "football", "travel",
+            }
+        )
+        if len(name_t) >= 2 and name_t <= query_and_geo_terms:
             return "relevance", 0
 
         # Disqualify non-human fan/media account names
@@ -301,8 +321,9 @@ def score_evidence(intent: Intent, profile: Evidence) -> tuple[str, int]:
             r"\b(?:fan\s+club|supporters\s+club|football\s+club|cricket\s+club)\b",
             r"\bnon[- ]?profit\s+organization\b",
             r"\bofficial\s+(?:handle|account|page)\s+of\b",
-            r"\bwe\s+are\s+(?:an?|the)\s+(?:organization|community|club|team|agency|company)\b",
-            r"\b(?:ratings\s+agency|it\s+solutions|techstars|empowering\s+start-ups|operating\s+system)\b",
+            r"\bwe\s+are\s+(?:an?|the)\s+(?:organization|community|club|team|agency|company|venture|studio)\b",
+            r"\bwe\s+work\s+with\s+(?:founders|startups|businesses|clients|companies|brands)\b",
+            r"\b(?:ratings\s+agency|it\s+solutions|techstars|empowering\s+start-ups|operating\s+system|venture\s+studio|venture\s+builder)\b",
             r"\b(?:curating|tracking)\s+startups?\b",
         ]
         text_to_check = f"{profile.headline} {profile.topical_text}"
