@@ -49,11 +49,31 @@ GENERIC_LOCAL_PARTS = {
 }
 
 
+def normalize_phone_number(raw: str) -> str | None:
+    digits = re.sub(r"[^\d+]", "", raw.strip())
+    if not digits:
+        return None
+    if digits.startswith("00"):
+        digits = "+" + digits[2:]
+    elif not digits.startswith("+"):
+        if len(digits) == 10:
+            digits = "+1" + digits
+        elif len(digits) == 11 and digits.startswith("1"):
+            digits = "+" + digits
+        else:
+            return None
+    if re.fullmatch(r"\+[1-9][0-9]{7,14}", digits):
+        return digits
+    return None
+
+
 def extract_contacts_from_snippet(snippet: str) -> tuple[SocialLink, ...]:
     links: list[SocialLink] = []
     # Public Email
     for m in re.finditer(
-        r"(?:^|[\s:;•·|,/(])(?:contact|email|inquiries|enquiries|mgmt|booking|bookings|📧|✉️)\s*[:\s-]?\s*([A-Za-z0-9_.+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9-.]+)\b",
+        r"(?:^|[\s:;•·|,/(])(?:contact|email|inquiries|enquiries|mgmt|booking|bookings|📧|✉️)"
+        r"(?:\s+(?:me|us|to))?(?:\s*(?:at|on|via))?\s*[:\s-]?\s*"
+        r"([A-Za-z0-9_.+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9-.]+)\b",
         snippet,
         re.I,
     ):
@@ -69,27 +89,49 @@ def extract_contacts_from_snippet(snippet: str) -> tuple[SocialLink, ...]:
                     pass
     # Public Phone
     for m in re.finditer(
-        r"(?:^|[\s:;•·|,/(])(?:personal|direct|mobile|cell|phone|tel|call|telephone|📞|📱)\s*[:\s-]?\s*(\+[1-9][0-9]{7,14})\b",
+        r"(?:^|[\s:;•·|,/(])(?:personal|direct|mobile|cell|phone|tel|call|telephone|📞|📱)"
+        r"(?:\s+(?:me|us|direct|personally))?(?:\s*(?:at|on|via))?\s*[:\s-]?\s*"
+        r"(\+?[0-9\s().-]{7,22}[0-9])(?=[.\s·;|!?\n]|$)",
         snippet,
         re.I,
     ):
-        phone = m.group(1)
-        try:
-            links.append(SocialLink(platform="Phone", link=f"tel:{phone}"))
-        except ValidationError:
-            pass
-    # Public WhatsApp
+        phone = normalize_phone_number(m.group(1))
+        if phone:
+            try:
+                links.append(SocialLink(platform="Phone", link=f"tel:{phone}"))
+            except ValidationError:
+                pass
+    # Public WhatsApp (prefix or explicit link)
     for m in re.finditer(
-        r"(?:^|[\s:;•·|,/(])(?:whatsapp|wa\.me|wa|💬)\s*[:\s-]?\s*(?:https?:\/\/)?(?:wa\.me\/|api\.whatsapp\.com\/send\?phone=)?\+?([1-9][0-9]{7,14})\b",
+        r"(?:^|[\s:;•·|,/(])(?:whatsapp|wa\.me|wa|💬)"
+        r"(?:\s+(?:on|at|via|number))?\s*[:\s/-]?\s*"
+        r"(?:https?:\/\/)?(?:wa\.me\/|api\.whatsapp\.com\/send\?phone=)?\+?([0-9\s().-]{7,20}[0-9])\b",
         snippet,
         re.I,
     ):
-        wa = m.group(1)
-        try:
-            links.append(SocialLink(platform="WhatsApp", link=f"https://wa.me/{wa}"))
-        except ValidationError:
-            pass
-    return tuple(links)
+        wa_digits = re.sub(r"\D", "", m.group(1))
+        if wa_digits.startswith("00"):
+            wa_digits = wa_digits[2:]
+        if re.fullmatch(r"[1-9][0-9]{7,14}", wa_digits):
+            try:
+                links.append(SocialLink(platform="WhatsApp", link=f"https://wa.me/{wa_digits}"))
+            except ValidationError:
+                pass
+    # Public WhatsApp (suffix notation, e.g. +91 98207 46266 (WhatsApp available))
+    for m in re.finditer(
+        r"(\+?[0-9\s().-]{7,20}[0-9])\s*\((?:WhatsApp(?:\s+available)?|WA)\)",
+        snippet,
+        re.I,
+    ):
+        wa_digits = re.sub(r"\D", "", m.group(1))
+        if wa_digits.startswith("00"):
+            wa_digits = wa_digits[2:]
+        if re.fullmatch(r"[1-9][0-9]{7,14}", wa_digits):
+            try:
+                links.append(SocialLink(platform="WhatsApp", link=f"https://wa.me/{wa_digits}"))
+            except ValidationError:
+                pass
+    return tuple({(link.platform, link.link): link for link in links}.values())
 
 
 def extract_profile(rule: ProfileRule, hit: SearchHit) -> Evidence | None:
@@ -188,14 +230,15 @@ def extract_profile(rule: ProfileRule, hit: SearchHit) -> Evidence | None:
     if location:
         val = location.group(1).strip(" .").replace("،", ",")
         if location.lastindex and location.lastindex >= 2 and location.group(2):
-            val = f"{val}, {location.group(2).strip(' .')}"
+            if location.group(1).casefold() != location.group(2).strip(" .").casefold():
+                val = f"{val}, {location.group(2).strip(' .')}"
         observed = val
 
     if any(category(char)[0] == "C" for char in observed):
         observed = ""
 
     topical_text = " ".join(filter(None, [headline, bio_text]))
-    contacts = extract_contacts_from_snippet(bio_text)
+    contacts = extract_contacts_from_snippet(f"{hit.title}. {hit.snippet}")
     return Evidence(
         name=name,
         location=observed,

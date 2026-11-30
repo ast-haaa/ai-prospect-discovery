@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
-from app.schemas import Platform, SocialLink
+from app.schemas import SocialLink
 from app.services.relevance_service import matches_place, normalized, terms
 from app.services.search_service import SearchHit
 
@@ -96,38 +96,63 @@ def official_organization(hit: SearchHit) -> tuple[str, str] | None:
 def organization_contacts(
     hit: SearchHit, organization: str, host: str
 ) -> tuple[SocialLink, ...]:
+    path = urlsplit(hit.url).path
     if (
         web_host(hit.url) != host
-        or not re.search(r"/contact(?:-us)?/?$", urlsplit(hit.url).path)
+        or not re.search(r"/(?:contact(?:-us)?|get-in-touch)(?:\.html)?/?$", path)
         or not organization_matches(organization, hit.title)
     ):
         return ()
     links: list[SocialLink] = []
-    patterns: tuple[tuple[Platform, str, str], ...] = (
-        (
-            "Email",
-            rf"\b(?:business email|general enquiries|reservations email)\s*:\s*"
-            rf"((?:info|contact|hello|office|sales|reservations|support|enquiries|inquiries)@{re.escape(host)})(?![\w.-])",
-            "mailto:",
-        ),
-        (
-            "Phone",
-            r"\b(?:business phone|office phone|reservations phone)\s*:\s*(\+[1-9][0-9]{7,14})(?=\s*[·;|]|[.]?$)",
-            "tel:",
-        ),
-        (
-            "WhatsApp",
-            r"\b(?:business whatsapp|reservations whatsapp)\s*:\s*(https://wa\.me/[1-9][0-9]{7,14})(?=\s*[·;|]|[.]?$)",
-            "",
-        ),
+    # Email
+    email_match = re.search(
+        rf"\b(?:business email|contact email|general enquiries|reservations email|email|e-mail|contact)\s*[:\s-]\s*"
+        rf"((?:info|contact|hello|office|sales|reservations|support|enquiries|inquiries)@{re.escape(host)})(?![\w.-])",
+        hit.snippet,
+        re.I,
     )
-    for platform, pattern, prefix in patterns:
-        match = re.search(pattern, hit.snippet, re.I)
-        if match:
+    if email_match:
+        try:
+            links.append(SocialLink(platform="Email", link=f"mailto:{email_match.group(1)}"))
+        except ValidationError:
+            pass
+    # Phone
+    phone_match = re.search(
+        r"\b(?:business phone|office phone|reservations phone|phone|tel|telephone)\s*[:\s-]\s*"
+        r"(\+?[0-9\s().-]{7,20}[0-9])(?=\s*[.·;|!?\n]|\s+[A-Za-z]|$)",
+        hit.snippet,
+        re.I,
+    )
+    if phone_match:
+        digits = re.sub(r"[^\d+]", "", phone_match.group(1).strip())
+        if digits.startswith("00"):
+            digits = "+" + digits[2:]
+        elif not digits.startswith("+"):
+            if len(digits) == 10:
+                digits = "+1" + digits
+            elif len(digits) == 11 and digits.startswith("1"):
+                digits = "+" + digits
+        if re.fullmatch(r"\+[1-9][0-9]{7,14}", digits):
             try:
-                links.append(SocialLink(platform=platform, link=prefix + match[1]))
+                links.append(SocialLink(platform="Phone", link=f"tel:{digits}"))
             except ValidationError:
-                continue
+                pass
+    # WhatsApp
+    wa_match = re.search(
+        r"\b(?:business whatsapp|reservations whatsapp|whatsapp|wa\.me)\s*[:\s-]?\s*"
+        r"(?:https?:\/\/)?(?:wa\.me\/|api\.whatsapp\.com\/send\?phone=)?\+?([0-9\s().-]{7,20}[0-9])",
+        hit.snippet,
+        re.I,
+    )
+    if wa_match:
+        wa_digits = re.sub(r"\D", "", wa_match.group(1))
+        if wa_digits.startswith("00"):
+            wa_digits = wa_digits[2:]
+        if re.fullmatch(r"[1-9][0-9]{7,14}", wa_digits):
+            try:
+                links.append(SocialLink(platform="WhatsApp", link=f"https://wa.me/{wa_digits}"))
+            except ValidationError:
+                pass
     return tuple(links)
 
 

@@ -6,12 +6,17 @@ from dataclasses import dataclass, field, replace
 from time import monotonic
 from typing import Protocol
 from unicodedata import normalize
+from urllib.parse import urlsplit
 
 from app.platforms.profiles import PROFILE_RULES, ProfileRule
-from app.schemas import Prospect
+from app.schemas import Prospect, SocialLink
 from app.services.deduplication_service import consolidate
 from app.services.llm_service import GeminiIntent
-from app.services.profile_extractor import Evidence, extract_profile
+from app.services.profile_extractor import (
+    Evidence,
+    extract_contacts_from_snippet,
+    extract_profile,
+)
 from app.services.provider_http import ProviderError
 from app.services.query_service import Intent, validate_phrase
 from app.services.relevance_service import (
@@ -301,11 +306,92 @@ class DiscoveryPipeline:
                     logger.info("discovery_fallback_budget_exhausted")
             if not available and not ranked:
                 raise ProviderError("all_searches_failed")
+            if ranked and asyncio.get_running_loop().time() < deadline - 2:
+                try:
+                    enrich_deadline = min(
+                        deadline - 0.5, asyncio.get_running_loop().time() + 4
+                    )
+                    async with asyncio.timeout_at(enrich_deadline):
+                        to_enrich = [
+                            p
+                            for _, p in ranked
+                            if not p.business_contacts and p.platform != "LinkedIn"
+                        ][:4]
+                        if to_enrich:
+                            enriched_results = await asyncio.gather(
+                                *(
+                                    self.enrich_candidate_contacts(p, trace)
+                                    for p in to_enrich
+                                ),
+                                return_exceptions=True,
+                            )
+                            enriched_map = {
+                                orig.url: res
+                                for orig, res in zip(
+                                    to_enrich, enriched_results, strict=False
+                                )
+                                if isinstance(res, Evidence) and res.business_contacts
+                            }
+                            if enriched_map:
+                                ranked = [
+                                    (score, enriched_map.get(p.url, p))
+                                    for score, p in ranked
+                                ]
+                except (TimeoutError, asyncio.CancelledError):
+                    logger.info("contact_enrichment_budget_exhausted")
             unified = consolidate(ranked)
             if trace is not None:
                 trace.deduplicated = len(ranked) - len(unified)
                 trace.final = min(len(unified), 20)
             return unified[:20]
+
+    async def enrich_candidate_contacts(
+        self, candidate: Evidence, trace: DiscoveryTrace | None
+    ) -> Evidence:
+        if candidate.business_contacts or candidate.platform == "LinkedIn":
+            return candidate
+        clean_url = (
+            candidate.url.removeprefix("https://")
+            .removeprefix("http://")
+            .removeprefix("www.")
+            .rstrip("/")
+        )
+        query = f"site:{clean_url} (email OR contact OR inquiries OR whatsapp OR phone)"
+        hits, audit = await self.audited_search(
+            query, f"{candidate.platform} contact evidence", trace
+        )
+        if not hits:
+            return candidate
+        rule = next(
+            (r for r in PROFILE_RULES if r.platform == candidate.platform), None
+        )
+        contacts: list[SocialLink] = []
+        for hit in hits:
+            canonical = rule.canonical_url(hit.url) if rule else None
+            is_own_account = False
+            if canonical == candidate.url:
+                is_own_account = True
+            elif rule:
+                try:
+                    parts = urlsplit(hit.url)
+                    if (
+                        parts.netloc.lower() in rule.aliases
+                        and hit.url.startswith(candidate.url.rstrip("/") + "/")
+                    ):
+                        is_own_account = True
+                except ValueError:
+                    pass
+            if is_own_account:
+                contacts.extend(
+                    extract_contacts_from_snippet(f"{hit.title}. {hit.snippet}")
+                )
+        if contacts:
+            audit.enriched += 1
+            unique_contacts = tuple(
+                {(c.platform, c.link): c for c in contacts}.values()
+            )
+            return replace(candidate, business_contacts=unique_contacts)
+        return candidate
 
     async def audited_search(
         self, query: str, label: str, trace: DiscoveryTrace | None
@@ -566,7 +652,7 @@ class DiscoveryPipeline:
         elif rule.platform == "Instagram":
             suffix = " -inurl:p -inurl:reel -inurl:reels -inurl:stories"
         elif rule.platform == "Facebook":
-            suffix = " -inurl:posts -inurl:photos -inurl:groups -inurl:videos -inurl:events"
+            scope = "facebook.com/p/ OR site:facebook.com/people/"
 
         ranked = []
         completed = False
@@ -690,10 +776,20 @@ class DiscoveryPipeline:
         if len(observed) != 1:
             return None
         location_evidence = next(iter(observed.values()))
+        merged_contacts = tuple(
+            {
+                (c.platform, c.link): c
+                for c in (
+                    *candidate.business_contacts,
+                    *location_evidence.business_contacts,
+                )
+            }.values()
+        )
         enriched = replace(
             candidate,
             location=location_evidence.location,
             corroboration=(*candidate.corroboration, location_evidence.hit),
+            business_contacts=merged_contacts,
         )
         if score := relevance(intent, enriched):
             audit.enriched += 1
