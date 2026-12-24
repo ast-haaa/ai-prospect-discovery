@@ -8,8 +8,9 @@ from typing import Annotated
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from app.config import Settings
 from app.schemas import DiscoveryRequest, DiscoveryResponse
@@ -23,6 +24,9 @@ from app.services.provider_http import ProviderError
 from app.services.search_service import SearchIndex
 from app.utils.rate_limit import DiscoveryBudget
 from app.utils.request_limits import DiscoveryBodyLimit
+from app.workspace import accounts, pages, records
+from app.workspace.discovery import dashboard_discovery
+from app.workspace.guards import WorkspaceGuard
 
 logger = logging.getLogger(__name__)
 
@@ -52,23 +56,21 @@ app = FastAPI(
     title="Prospect Discovery", debug=False, redoc_url=None, lifespan=lifespan
 )
 app.add_middleware(DiscoveryBodyLimit)
+app.add_middleware(WorkspaceGuard)
 static = Path(__file__).with_name("static")
 app.mount("/static", StaticFiles(directory=static), name="static")
 
 
-@app.get("/", include_in_schema=False)
-async def home() -> FileResponse:
-    return FileResponse(
-        static.with_name("index.html"),
-        headers={
-            "Content-Security-Policy": (
-                "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-                "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
-            ),
-            "X-Content-Type-Options": "nosniff",
-            "Referrer-Policy": "no-referrer",
-        },
-    )
+app.include_router(pages.router)
+app.include_router(accounts.router)
+app.include_router(records.router)
+
+
+@app.exception_handler(OperationalError)
+@app.exception_handler(ProgrammingError)
+async def workspace_database_error(_request: Request, _exc: Exception) -> JSONResponse:
+    logger.error("Workspace database unavailable. Check DATABASE_URL and migrations.")
+    return JSONResponse({"detail": "The workspace database is unavailable."}, status_code=503)
 
 
 @app.exception_handler(RequestValidationError)
@@ -175,3 +177,6 @@ async def discover_prospects(
 async def health() -> dict[str, str]:
     """Report process liveness without calling or checking external services."""
     return {"status": "ok"}
+
+
+app.include_router(dashboard_discovery(get_discovery_service, discover_prospects))

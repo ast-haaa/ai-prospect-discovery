@@ -1,0 +1,9 @@
+{% extends "dashboard.html" %}{% block scripts %}<script src="/static/app.js" defer></script>{% endblock %}
+{% block content %}<div class="page-intro"><p class="eyebrow"><span class="rule"></span> Discovery workspace</p><h1>Find prospects.</h1><p>Describe the people you want to find and where they are based.</p></div>
+<section class="search-box"><form id="search-form" method="post"><label for="query">Who are you looking for?</label><div class="search-row"><div>{{icon('search')}}<input id="query" name="query" placeholder="e.g. Startup founders in London UK" maxlength="300" required autocomplete="off"></div><button class="btn primary" type="submit">Discover {{icon('arrow',17)}}</button></div></form>
+<details class="example-details" open><summary>Try an example {{ icon('chevron',14) }}</summary><div id="examples" class="chips">{% for query in examples %}<button type="button">{{query}}</button>{% endfor %}</div></details></section>
+<section aria-label="Discovery results" id="discovery-results"><p class="form-status" id="status" role="status"></p>
+<div class="empty-state" id="initial"><div class="empty-graphic">{{icon('compass',36)}}</div><h2>Your results start here.</h2><p>Run a search to explore public profiles and their available contact links.</p></div>
+<div class="result-grid" id="loading" hidden aria-hidden="true">{% for i in range(3) %}<div class="skeleton"><i></i><i></i><i></i></div>{% endfor %}</div>
+<div id="results" hidden><div class="result-head"><h2 id="count"></h2><span id="duration" class="meta"></span></div><div id="filters" class="chips filters" aria-label="Filter results by platform"></div>
+<div class="result-grid" id="cards"></div><details class="json-panel"><summary>{{icon('code',17)}} JSON response</summary><div><button class="small-btn" id="copy">{{icon('copy',15)}} Copy JSON</button><span id="copy-status" role="status"></span><pre id="json" tabindex="0"></pre></div></details></div></section>{% endblock %}

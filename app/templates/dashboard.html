@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}{{ section }} · Prospect Discovery{% endblock %}
+{% block head %}<script src="/static/workspace.js" defer></script>{% block scripts %}{% endblock %}{% endblock %}
+{% block bodyclass %}workspace{% endblock %}
+{% block body %}<aside class="sidebar" id="sidebar"><div class="side-brand">{{brand()}}<button class="mobile-close icon-btn" data-sidebar aria-label="Close navigation">{{icon('close',16)}}</button></div>
+<div class="side-label micro">Workspace</div><nav aria-label="Workspace">
+{% for label,path,symbol in [('Discover','/dashboard','search'),('Search history','/dashboard/history','history'),('Saved prospects','/dashboard/saved','bookmark'),('Settings','/dashboard/settings','settings')] %}<a href="{{path}}" title="{{label}}" {% if section==label %}aria-current="page"{% endif %}>{{icon(symbol,19)}}<span>{{label}}</span></a>{% endfor %}</nav>
+<div class="side-bottom"><a href="/docs" title="API Docs">{{icon('book',19)}}<span>API Docs</span></a><button data-logout title="Log out">{{icon('logout',19)}}<span>Log out</span></button></div></aside>
+<button class="backdrop" aria-label="Close navigation" data-sidebar hidden></button>
+<div class="workspace-main"><header class="desk-head"><div><button class="icon-btn" data-sidebar aria-controls="sidebar" aria-expanded="true" aria-label="Toggle navigation">{{icon('panel',18)}}</button><span class="breadcrumb">Workspace</span><span class="crumb-slash">/</span><b>{{section}}</b></div>
+<details class="account"><summary><span class="avatar user-initials">{{user.name|initials}}</span><span class="user-name">{{user.name}}</span>{{icon('chevron',14)}}</summary><nav aria-label="Account"><a href="/dashboard/settings">Account settings</a><button data-logout>Log out</button></nav></details></header>
+<main class="desk-content" id="main">{% block content %}{% endblock %}<p id="workspace-status" role="status"></p></main></div>{% endblock %}

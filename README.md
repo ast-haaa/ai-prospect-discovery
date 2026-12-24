@@ -23,12 +23,29 @@ python -m venv .venv
 .\.venv\Scripts\python -m pip install --upgrade pip
 .\.venv\Scripts\python -m pip install -r requirements-dev.txt
 Copy-Item .env.example .env
+# Set DATABASE_URL=sqlite:///workspace.db in .env, or provide a PostgreSQL URL.
+.\.venv\Scripts\python -m alembic upgrade head
 .\.venv\Scripts\python -m pytest
 .\.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 4000
 Invoke-RestMethod http://127.0.0.1:4000/health
 ```
 
-Open `http://127.0.0.1:4000/` for the frontend and `/docs` for Swagger. The health response is `{"status":"ok"}`. Configure the ignored `.env` or set server environment variables, which take precedence.
+Open `http://127.0.0.1:4000/` for the public landing page. `/login`, `/signup`, and
+`/dashboard` provide the workspace. `/docs` exposes the Swagger API and `/health`
+returns `{"status":"ok"}`.
+
+Configure the ignored `.env` or set server environment variables, which take precedence.
+
+| Setting | Value |
+| --- | --- |
+| `DATABASE_URL` | Required for authentication, sessions, history, and saved prospects. PostgreSQL is recommended in production; SQLite is suitable for local verification. |
+| `APP_ORIGIN` | Exact browser origin, for example `http://localhost:4000` locally or `https://example.onrender.com` in production. |
+| `SMTP_HOST` | SMTP server used for password recovery. Leave empty to explicitly disable recovery email delivery. |
+| `SMTP_PORT` | SMTP port, default `587`. |
+| `SMTP_MODE` | `starttls` or `ssl`. |
+| `SMTP_FROM` | Sender address used for password recovery mail. |
+| `SMTP_USERNAME` | Optional SMTP login name. |
+| `SMTP_PASSWORD` | Optional SMTP password. |
 
 | Setting | Value |
 | --- | --- |

@@ -1,0 +1,14 @@
+{% extends "base.html" %}{% from "fields.html" import password, field %}
+{% set info = {'login':('Welcome back.','Sign in to your discovery workspace.','Sign in'), 'signup':('Create your account.','Set up a personal workspace for prospect discovery.','Create account'), 'forgot-password':('Forgot your password?','Enter your account email to request a reset link.','Send reset link'), 'reset-password':('Choose a new password.','Set a new password for your account.','Reset password')}[mode] %}
+{% block title %}{{ info[2] }} · Prospect Discovery{% endblock %}
+{% block head %}<script src="/static/workspace.js" defer></script>{% endblock %}
+{% block body %}<header class="sitehead"><div class="wrap mast">{{ brand() }}<a href="/" class="back-link">Back to home {{ icon('up-right',15) }}</a></div></header>
+<main id="main" class="auth-layout wrap"><section class="auth-sheet"><p class="eyebrow"><span class="rule"></span> Account access</p><h1>{{ info[0] }}</h1><p class="form-intro">{{ info[1] }}</p>
+<form data-account="{{mode}}" method="post"><div class="fields">
+{% if mode=='signup' %}{{ field('name','Full name','text','name',100) }}{% endif %}
+{% if mode!='reset-password' %}{{ field('email','Email address','email','email',254) }}{% endif %}
+{% if mode=='login' %}{{ password('password','Password','current-password') }}<a class="forgot" href="/forgot-password">Forgot password?</a>{% endif %}
+{% if mode in ['signup','reset-password'] %}{{ password('password','Password','new-password',true) }}{{ password('confirm','Confirm password','new-password') }}{% endif %}
+</div><p class="form-status" role="status"></p><button class="btn primary wide" type="submit">{{ info[2] }} {{ icon('arrow',16) }}</button></form>
+<p class="auth-other">{% if mode=='login' %}New to Prospect Discovery? <a href="/signup">Create an account</a>{% elif mode=='signup' %}Already have an account? <a href="/login">Sign in</a>{% else %}<a href="/login">Back to sign in</a>{% endif %}</p></section>
+<aside class="auth-art" aria-label="Discovery sources">{% include "network.html" %}</aside></main>{% endblock %}
