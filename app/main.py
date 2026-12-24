@@ -1,3 +1,4 @@
+import inspect
 import ipaddress
 import logging
 from collections.abc import AsyncIterator
@@ -14,6 +15,7 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from app.config import Settings
 from app.schemas import DiscoveryRequest, DiscoveryResponse
+from app.services.contact_enrichment import ContactEnrichmentService
 from app.services.llm_service import GeminiIntent
 from app.services.prospect_service import (
     DiscoveryPipeline,
@@ -21,6 +23,7 @@ from app.services.prospect_service import (
     UnsupportedQuery,
 )
 from app.services.provider_http import ProviderError
+from app.services.relevance_evaluator import GeminiRelevanceEvaluator
 from app.services.search_service import SearchIndex
 from app.utils.rate_limit import DiscoveryBudget
 from app.utils.request_limits import DiscoveryBodyLimit
@@ -42,9 +45,36 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         trust_env=False,
     ) as client:
         if settings.gemini_key and settings.search_key:
+            gemini = GeminiIntent(
+                client, settings.gemini_key, settings.gemini_model
+            )
+            search = SearchIndex(
+                client, settings.search_provider, settings.search_key
+            )
+            contact_enrichment = (
+                ContactEnrichmentService(
+                    client=client,
+                    search=search,
+                    gemini=gemini,
+                    serper_key=settings.serper_key,
+                    brave_key=settings.brave_key,
+                    firecrawl_key=settings.firecrawl_key,
+                    max_search_requests=settings.max_search_requests,
+                    max_scrape_requests=settings.max_scrape_requests,
+                    max_llm_calls=settings.max_llm_calls,
+                    cache_ttl=settings.enrichment_cache_ttl,
+                    max_enrichment_candidates=settings.max_enrichment_candidates,
+                )
+                if settings.contact_enrichment_enabled
+                else None
+            )
             application.state.discovery_service = DiscoveryPipeline(
-                GeminiIntent(client, settings.gemini_key, settings.gemini_model),
-                SearchIndex(client, settings.search_provider, settings.search_key),
+                gemini,
+                search,
+                GeminiRelevanceEvaluator(gemini)
+                if settings.ai_relevance_enabled
+                else None,
+                contact_enrichment,
             )
         try:
             yield
@@ -151,7 +181,12 @@ async def discover_prospects(
             429, "Discovery is busy. Try again shortly.", headers={"Retry-After": "5"}
         )
     try:
-        prospects = await service.discover(payload.query.strip())
+        trace = getattr(request.state, "discovery_trace", None)
+        parameters = inspect.signature(service.discover).parameters
+        if trace is not None and len(parameters) >= 2:
+            prospects = await service.discover(payload.query.strip(), trace)
+        else:
+            prospects = await service.discover(payload.query.strip())
     except UnsupportedQuery:
         raise HTTPException(
             422, "Enter a query describing a prospect audience."

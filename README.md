@@ -47,6 +47,20 @@ Configure the ignored `.env` or set server environment variables, which take pre
 | `SMTP_USERNAME` | Optional SMTP login name. |
 | `SMTP_PASSWORD` | Optional SMTP password. |
 
+P0 discovery intelligence settings:
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `AI_RELEVANCE_ENABLED` | `true` | Runs bounded Gemini candidate evaluation after deterministic filtering. |
+| `CONTACT_ENRICHMENT_ENABLED` | `false` | Enables optional contact enrichment for already validated prospects. |
+| `FIRECRAWL_API_KEY` | Empty | Enables optional official-page scraping through Firecrawl. |
+| `MAX_ENRICHMENT_CANDIDATES` | `4` | Maximum prospects considered by enrichment per discovery. |
+| `MAX_SEARCH_REQUESTS_PER_DISCOVERY` | `8` | Maximum enrichment search operations. |
+| `MAX_SCRAPE_REQUESTS_PER_DISCOVERY` | `2` | Maximum official-page scrape operations. |
+| `MAX_LLM_CALLS_PER_DISCOVERY` | `2` | Maximum contact-extraction LLM calls. |
+| `DISCOVERY_TIMEOUT_SECONDS` | `30` | Discovery deadline. |
+| `ENRICHMENT_CACHE_TTL` | `3600` | Contact cache lifetime in seconds. |
+
 | Setting | Value |
 | --- | --- |
 | `GEMINI_API_KEY` | Required Gemini Developer API key |

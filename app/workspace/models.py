@@ -53,6 +53,7 @@ class History(Owner, Base):
     count: Mapped[int]
     duration_ms: Mapped[int]
     result: Mapped[dict] = mapped_column(JSON)
+    trace: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 

@@ -1,0 +1,48 @@
+{% extends "dashboard.html" %}
+{% block content %}
+<div class="page-intro">
+  <p class="eyebrow"><span class="rule"></span> Execution trace</p>
+  <h1>Discovery Inspector.</h1>
+  <p>Review why the latest or selected search accepted, rejected, or missed candidates.</p>
+</div>
+{% if row %}
+<section class="settings-group">
+  <div><h2>Search summary</h2><p>{{row.query}}</p></div>
+  <div>
+    <p class="meta">{{row.count}} results · {{'%.2f'|format(row.duration_ms/1000)}} seconds</p>
+    {% if row.trace %}
+    <dl class="inspector-summary">
+      <dt>Provider requests</dt><dd>{{row.trace.provider_request_usage}}</dd>
+      <dt>Generated searches</dt><dd>{{row.trace.searches|length}}</dd>
+      <dt>Accepted candidates</dt><dd>{{row.trace.final}}</dd>
+      <dt>Cost status</dt><dd>{{row.trace.estimated_cost_status}}</dd>
+    </dl>
+    {% endif %}
+  </div>
+</section>
+<section class="settings-group">
+  <div><h2>Candidate decisions</h2><p>AI and deterministic evidence decisions for this request.</p></div>
+  <div class="inspector-list">
+    {% for decision in row.trace.candidate_evaluations %}
+    <article>
+      <h3>{{decision.decision|title}}</h3>
+      {% if decision.match_explanation %}<p>{{decision.match_explanation}}</p>{% endif %}
+      {% if decision.reasons %}<ul>{% for reason in decision.reasons %}<li>{{reason}}</li>{% endfor %}</ul>{% endif %}
+    </article>
+    {% else %}
+    <p class="meta">No additional AI candidate decisions were recorded.</p>
+    {% endfor %}
+  </div>
+</section>
+<details class="json-panel">
+  <summary>Full discovery trace</summary>
+  <pre tabindex="0">{{row.trace|tojson(indent=2)}}</pre>
+</details>
+{% else %}
+<div class="empty-state">
+  <h2>No search to inspect.</h2>
+  <p>Complete a discovery search first, then return here.</p>
+  <a class="small-btn" href="/dashboard">Discover prospects</a>
+</div>
+{% endif %}
+{% endblock %}

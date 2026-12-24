@@ -3,10 +3,12 @@ import logging
 import re
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
-from time import monotonic
+from time import monotonic, perf_counter
 from typing import Protocol
 from unicodedata import normalize
 from urllib.parse import urlsplit
+
+from pydantic import ValidationError
 
 from app.platforms.profiles import PROFILE_RULES, ProfileRule
 from app.schemas import Prospect, SocialLink
@@ -161,18 +163,33 @@ class SearchTrace:
 
 @dataclass
 class DiscoveryTrace:
+    original_query: str = ""
     intent: Intent | None = None
     effective_intent: Intent | None = None
     intent_cached: bool = False
     searches: list[SearchTrace] = field(default_factory=list)
+    candidate_evaluations: list[dict[str, object]] = field(default_factory=list)
+    relevance_evaluator_error: str | None = None
+    contact_enrichment: list[dict[str, object]] = field(default_factory=list)
     deduplicated: int = 0
     final: int = 0
+    duration_ms: int = 0
+    provider_request_usage: int = 0
+    estimated_cost_status: str = "not_measured"
 
 
 class DiscoveryPipeline:
-    def __init__(self, gemini: GeminiIntent, search: SearchIndex) -> None:
+    def __init__(
+        self,
+        gemini: GeminiIntent,
+        search: SearchIndex,
+        relevance_evaluator=None,
+        contact_enrichment=None,
+    ) -> None:
         self.gemini = gemini
         self.search = search
+        self.relevance_evaluator = relevance_evaluator
+        self.contact_enrichment = contact_enrichment
         self.intent_cache: OrderedDict[str, tuple[float, Intent, Intent]] = (
             OrderedDict()
         )
@@ -201,6 +218,9 @@ class DiscoveryPipeline:
     async def discover(
         self, query: str, trace: DiscoveryTrace | None = None
     ) -> list[Prospect]:
+        started = perf_counter()
+        if trace is not None:
+            trace.original_query = query
         deadline = asyncio.get_running_loop().time() + 30
         async with asyncio.timeout_at(deadline):
             intent = await self.query_intent(query, trace)
@@ -306,6 +326,12 @@ class DiscoveryPipeline:
                     logger.info("discovery_fallback_budget_exhausted")
             if not available and not ranked:
                 raise ProviderError("all_searches_failed")
+            if ranked and self.relevance_evaluator is not None:
+                ranked = await self.evaluate_ranked(
+                    query, intent, ranked, trace
+                )
+            if ranked and self.contact_enrichment is not None:
+                ranked = await self.enrich_ranked(ranked, trace)
             if ranked and asyncio.get_running_loop().time() < deadline - 2:
                 try:
                     enrich_deadline = min(
@@ -343,7 +369,139 @@ class DiscoveryPipeline:
             if trace is not None:
                 trace.deduplicated = len(ranked) - len(unified)
                 trace.final = min(len(unified), 20)
+                trace.duration_ms = round((perf_counter() - started) * 1000)
+                trace.provider_request_usage = len(trace.searches)
             return unified[:20]
+
+    async def enrich_ranked(
+        self,
+        ranked: list[tuple[int, Evidence]],
+        trace: DiscoveryTrace | None,
+    ) -> list[tuple[int, Evidence]]:
+        limit = self.contact_enrichment.max_enrichment_candidates
+        selected = ranked[:limit]
+        outcomes = await asyncio.gather(
+            *(
+                self.contact_enrichment.enrich(candidate)
+                for _, candidate in selected
+            ),
+            return_exceptions=True,
+        )
+        updated: dict[str, Evidence] = {}
+        for (_score, candidate), outcome in zip(
+            selected, outcomes, strict=False
+        ):
+            if isinstance(outcome, BaseException):
+                if trace is not None:
+                    trace.contact_enrichment.append({
+                        "candidate_id": candidate.url,
+                        "contacts": [],
+                        "search_requests": 0,
+                        "scrape_requests": 0,
+                        "llm_calls": 0,
+                        "errors": [type(outcome).__name__],
+                    })
+                continue
+            new_contacts: list[SocialLink] = []
+            for contact in outcome.contacts:
+                try:
+                    if contact.contact_type == "email":
+                        link = SocialLink(
+                            platform="Email",
+                            link=f"mailto:{contact.contact_value}",
+                        )
+                    elif contact.contact_type == "phone":
+                        link = SocialLink(
+                            platform="Phone",
+                            link=f"tel:{contact.contact_value}",
+                        )
+                    elif contact.contact_type == "whatsapp":
+                        link = SocialLink(
+                            platform="WhatsApp",
+                            link=contact.contact_value,
+                        )
+                    else:
+                        continue
+                    new_contacts.append(link)
+                except ValidationError:
+                    continue
+            merged = tuple({
+                (link.platform, link.link): link
+                for link in (*candidate.business_contacts, *new_contacts)
+            }.values())
+            updated[candidate.url] = replace(
+                candidate,
+                business_contacts=merged,
+            )
+            if trace is not None:
+                trace.contact_enrichment.append({
+                    "candidate_id": candidate.url,
+                    "contacts": [
+                        contact.model_dump(mode="json")
+                        for contact in outcome.contacts
+                    ],
+                    "search_requests": outcome.search_requests,
+                    "scrape_requests": outcome.scrape_requests,
+                    "llm_calls": outcome.llm_calls,
+                    "errors": list(outcome.errors),
+                })
+        return [
+            (score, updated.get(candidate.url, candidate))
+            for score, candidate in ranked
+        ]
+
+    async def evaluate_ranked(
+        self,
+        query: str,
+        intent: Intent,
+        ranked: list[tuple[int, Evidence]],
+        trace: DiscoveryTrace | None,
+    ) -> list[tuple[int, Evidence]]:
+        try:
+            evaluations = await self.relevance_evaluator.evaluate(
+                query, intent, ranked
+            )
+        except (ProviderError, TimeoutError) as exc:
+            if trace is not None:
+                trace.relevance_evaluator_error = str(exc)
+            logger.warning("relevance_evaluation_failed reason=%s", exc)
+            return ranked
+
+        filtered: list[tuple[int, Evidence]] = []
+        selected_ids = {
+            candidate.url
+            for _, candidate in ranked[: self.relevance_evaluator.max_candidates]
+        }
+        for score, candidate in ranked:
+            evaluation = evaluations.get(candidate.url)
+            if candidate.url not in selected_ids:
+                filtered.append((score, candidate))
+                continue
+            if evaluation is None:
+                if trace is not None:
+                    trace.candidate_evaluations.append({
+                        "candidate_id": candidate.url,
+                        "decision": "not_evaluated",
+                        "reasons": ["The evaluator did not return a result for this candidate."],
+                        "missing_or_uncertain": [],
+                        "match_explanation": "",
+                    })
+                filtered.append((score, candidate))
+                continue
+            record = evaluation.model_dump(mode="json")
+            record["decision"] = "accepted" if evaluation.accepted else "rejected"
+            record["role_evidence"] = candidate.headline or candidate.topical_text
+            record["location_evidence"] = candidate.location
+            record["industry_evidence"] = candidate.topical_text
+            record["source_urls"] = [
+                candidate.hit.url,
+                *(item.url for item in candidate.corroboration),
+            ]
+            if trace is not None:
+                trace.candidate_evaluations.append(record)
+            if evaluation.accepted:
+                filtered.append((score, candidate))
+        return filtered
 
     async def enrich_candidate_contacts(
         self, candidate: Evidence, trace: DiscoveryTrace | None

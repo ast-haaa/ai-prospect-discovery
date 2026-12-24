@@ -80,6 +80,29 @@ def settings_page(request: Request, workspace: Workspace):
     return render(request, "settings.html", user=workspace[0], section="Settings")
 
 
+@router.get("/dashboard/inspector")
+def inspector(
+    request: Request,
+    workspace: Workspace,
+    history_id: str = "",
+):
+    user, db = workspace
+    stmt = select(History).where(History.user_id == user.id)
+    if history_id:
+        stmt = stmt.where(History.id == history_id)
+    else:
+        stmt = stmt.order_by(History.created_at.desc(), History.id)
+    row = db.scalar(stmt.limit(1))
+    return render(
+        request,
+        "inspector.html",
+        user=user,
+        section="Discovery Inspector",
+        row=row,
+        history_id=history_id,
+    )
+
+
 FilterText = Annotated[str, Query(max_length=300)]
 Page = Annotated[int, Query(ge=1, le=1000000)]
 

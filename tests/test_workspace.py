@@ -86,7 +86,7 @@ async def test_pages_and_session_lifecycle(db_url):
         for path in ("", "login", "signup", "forgot-password", "reset-password", "privacy", "docs"):
             assert (await c.get("/" + path)).status_code == 200
         assert 'id="search-form"' not in (await c.get("/")).text
-        for page in ("", "/history", "/saved", "/settings"):
+        for page in ("", "/history", "/saved", "/inspector", "/settings"):
             r = await c.get("/dashboard" + page)
             assert r.status_code == 303 and r.headers["location"] == "/login"
         credentials = await register(c)
@@ -223,6 +223,7 @@ async def test_authenticated_search_ownership_and_persistence(db_url,monkeypatch
         history = "history/"+entry["id"]
         ref = {"history_id":entry["id"], "index":0}
         assert (await a.get(API+history)).json() == entry
+        assert (await a.get(API+"v1/discovery/"+entry["id"])).is_success
         assert (await b.get(API+history)).status_code == 404
         assert (await b.delete(API+history,headers={"Content-Type":"application/json"})).status_code == 404
         assert (await b.post(API+"saved",json=ref)).status_code == 404
