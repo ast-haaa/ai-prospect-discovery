@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "review_status": "automated_fixture_labels_pending_human_review",
+  "queries": [
+    {"query": "Startup founders in London UK", "label_status": "manually_reviewed", "candidates": []},
+    {"query": "Digital marketing agency owners in New York USA", "label_status": "manually_reviewed", "candidates": []},
+    {"query": "Restaurant owners in Dubai UAE", "label_status": "manually_reviewed", "candidates": []},
+    {"query": "Football lovers in Washington DC in USA", "label_status": "manually_reviewed", "candidates": []},
+    {"query": "Cricket lovers in Ahmedabad India", "label_status": "manually_reviewed", "candidates": []},
+    {"query": "AI startup founders in Berlin Germany", "label_status": "requires_human_review", "candidates": []},
+    {"query": "Women fintech founders in Singapore", "label_status": "requires_human_review", "candidates": []},
+    {"query": "SaaS founders in Austin Texas USA", "label_status": "requires_human_review", "candidates": []},
+    {"query": "Former restaurant owners in Toronto Canada", "label_status": "requires_human_review", "candidates": []},
+    {"query": "Climate tech CEOs in Amsterdam Netherlands", "label_status": "requires_human_review", "candidates": []},
+    {"query": "Football clubs in Washington DC", "label_status": "requires_human_review", "candidates": []},
+    {"query": "Cricket academies in Ahmedabad India", "label_status": "requires_human_review", "candidates": []},
+    {"query": "Digital marketing agencies in New York", "label_status": "requires_human_review", "candidates": []},
+    {"query": "Photographers in Dubai UAE", "label_status": "requires_human_review", "candidates": []},
+    {"query": "Community founders in London UK", "label_status": "requires_human_review", "candidates": []}
+  ]
+}

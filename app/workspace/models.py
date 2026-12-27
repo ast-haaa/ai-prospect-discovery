@@ -69,6 +69,22 @@ class Bookmark(Owner, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class ImportedProspect(Owner, Base):
+    __tablename__ = "imported_prospects"
+    __table_args__ = (
+        UniqueConstraint("user_id", "identity", name="uq_import_owner_identity"),
+        Index("ix_import_user_created", "user_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
+    identity: Mapped[str] = mapped_column(String(64))
+    source_type: Mapped[str] = mapped_column(String(32))
+    source_value: Mapped[str] = mapped_column(String(254))
+    status: Mapped[str] = mapped_column(String(32))
+    prospect: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    trace: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 class Attempt(Base):
     """Shared, fixed-window authentication limits across processes."""
 

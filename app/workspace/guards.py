@@ -63,6 +63,7 @@ class WorkspaceGuard:
         ):
             return await reject(415, "Expected application/json.")
         body = bytearray()
+        import_limit = 100_000 if path == "/api/workspace/import" else MAX_BODY_BYTES
         try:
             async with asyncio.timeout(5):
                 while True:
@@ -70,7 +71,7 @@ class WorkspaceGuard:
                     if message["type"] == "http.disconnect":
                         return
                     chunk = message.get("body", b"")
-                    if len(body) + len(chunk) > MAX_BODY_BYTES:
+                    if len(body) + len(chunk) > import_limit:
                         return await reject(413, "Request body is too large.")
                     body.extend(chunk)
                     if not message.get("more_body"):

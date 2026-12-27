@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from app.platforms.profiles import PROFILE_RULES, ProfileRule
 from app.schemas import Prospect, SocialLink
+from app.services.agent_planner import AgentPlanner
 from app.services.deduplication_service import consolidate
 from app.services.llm_service import GeminiIntent
 from app.services.profile_extractor import (
@@ -57,8 +58,6 @@ def ground_intent(query: str, intent: Intent) -> Intent:
     """Preserve the literal qualifiers in a recognizable audience/location clause."""
     if intent.target_type == "unsupported" or not intent.audience:
         raise UnsupportedQuery
-    if not terms(intent.audience) & terms(query):
-        raise UnsupportedQuery
     text = normalized(query)
     location = intent.location
 
@@ -82,6 +81,18 @@ def ground_intent(query: str, intent: Intent) -> Intent:
     if location.city and location.state and not matches_place(location.state, query):
         location = location.model_copy(update={"state": None})
     updates = {"location": location}
+    for executive_role in (
+        "ceo", "cto", "cfo", "cio", "cmo", "coo", "president",
+        "director", "head", "recruiter", "founder", "owner",
+        "cofounder", "executive",
+    ):
+        if (
+            executive_role in terms(intent.profession or "")
+            or executive_role in terms(intent.audience or "")
+            or executive_role in terms(query)
+        ):
+            updates["profession"] = executive_role
+            break
     for divider in re.finditer(r"\s+in\s+", query, re.I):
         if not stated:
             continue
@@ -133,7 +144,10 @@ def ground_intent(query: str, intent: Intent) -> Intent:
         updates["location"] = location.model_copy(update={"country": country})
         last = subject.split()[-1]
         role = last.removesuffix("s")
-        if role in {"owner", "founder"} and intent.target_type == "individual":
+        if role in {
+            "owner", "founder", "cofounder", "ceo", "cto", "cfo", "cio",
+            "cmo", "coo", "president", "director", "head", "recruiter",
+        } and intent.target_type == "individual":
             updates["profession"] = role
             industry = subject.rpartition(" ")[0]
             if industry and not industry.endswith(" co"):
@@ -145,10 +159,24 @@ def ground_intent(query: str, intent: Intent) -> Intent:
     return intent.model_copy(update=updates)
 
 
+def semantic_search_terms(text: str, location: str | None = None) -> str:
+    words: list[str] = []
+    for word in normalized(text).split():
+        if word not in words:
+            words.append(word)
+    if location:
+        for word in normalized(location).split():
+            if word not in words and word not in {"city", "state", "country"}:
+                words.append(word)
+    return " ".join(words[:20])
+
+
 @dataclass
 class SearchTrace:
     platform: str
     query: str
+    provider: str = ""
+    round: int = 1
     raw: int = 0
     normalized: int = 0
     valid_urls: int = 0
@@ -159,6 +187,9 @@ class SearchTrace:
     accepted: int = 0
     enriched: int = 0
     error: str | None = None
+    provider_status: int | None = None
+    provider_category: str | None = None
+    candidate_decisions: list[dict[str, object]] = field(default_factory=list)
 
 
 @dataclass
@@ -171,11 +202,19 @@ class DiscoveryTrace:
     candidate_evaluations: list[dict[str, object]] = field(default_factory=list)
     relevance_evaluator_error: str | None = None
     contact_enrichment: list[dict[str, object]] = field(default_factory=list)
+    identity_decisions: list[dict[str, object]] = field(default_factory=list)
     deduplicated: int = 0
     final: int = 0
     duration_ms: int = 0
     provider_request_usage: int = 0
     estimated_cost_status: str = "not_measured"
+    initial_plan: dict[str, object] | None = None
+    search_rounds: list[dict[str, object]] = field(default_factory=list)
+    replanning_reasons: list[str] = field(default_factory=list)
+    geographic_coverage: list[str] = field(default_factory=list)
+    needs_verification: list[dict[str, object]] = field(default_factory=list)
+    final_stopping_reason: str = ""
+    token_usage: dict[str, int] = field(default_factory=dict)
 
 
 class DiscoveryPipeline:
@@ -185,11 +224,17 @@ class DiscoveryPipeline:
         search: SearchIndex,
         relevance_evaluator=None,
         contact_enrichment=None,
+        agent_planner: AgentPlanner | None = None,
+        discovery_timeout: float = 30,
+        max_search_requests: int = 50,
     ) -> None:
         self.gemini = gemini
         self.search = search
         self.relevance_evaluator = relevance_evaluator
         self.contact_enrichment = contact_enrichment
+        self.agent_planner = agent_planner
+        self.discovery_timeout = discovery_timeout
+        self.max_search_requests = max_search_requests
         self.intent_cache: OrderedDict[str, tuple[float, Intent, Intent]] = (
             OrderedDict()
         )
@@ -221,9 +266,35 @@ class DiscoveryPipeline:
         started = perf_counter()
         if trace is not None:
             trace.original_query = query
-        deadline = asyncio.get_running_loop().time() + 30
+        deadline = (
+            asyncio.get_running_loop().time() + self.discovery_timeout
+        )
         async with asyncio.timeout_at(deadline):
             intent = await self.query_intent(query, trace)
+            plan = None
+            if self.agent_planner is not None:
+                try:
+                    plan = await self.agent_planner.plan(query, intent)
+                    if trace is not None:
+                        trace.initial_plan = plan.model_dump(mode="json")
+                        trace.geographic_coverage = plan.geographic_scope
+                        trace.token_usage = dict(self.gemini.last_usage)
+                except (ProviderError, TimeoutError) as exc:
+                    if trace is not None:
+                        trace.replanning_reasons.append(
+                            "initial_plan_failed:"
+                            + (
+                                "timeout"
+                                if isinstance(exc, TimeoutError)
+                                else str(exc)
+                            )
+                        )
+                    plan = self.agent_planner.deterministic_fallback(
+                        query, intent
+                    )
+                    if trace is not None:
+                        trace.initial_plan = plan.model_dump(mode="json")
+                        trace.geographic_coverage = plan.geographic_scope
             primary_place = (
                 intent.location.city or intent.location.state or intent.location.country
             )
@@ -246,9 +317,28 @@ class DiscoveryPipeline:
                     for word in normalized(f"{topic} {intent.audience}").split()
                 )
             )[:12]
-            phrases = " ".join(f'"{word}"' for word in topic_words)
+            phrases = " ".join(
+                f'"{word}"'
+                for word in dict.fromkeys(topic_words)
+                if word
+            )
             if search_place:
-                phrases += f' "{normalized(search_place)}"'
+                place_terms = dict.fromkeys(
+                    term
+                    for term in normalized(search_place).split()
+                    if term not in {word for word in topic_words}
+                )
+                for term in place_terms:
+                    phrases += f' "{term}"'
+            if (
+                intent.location.country
+                and search_place
+                and normalized(intent.location.country)
+                not in normalized(search_place)
+            ):
+                country = normalized(intent.location.country)
+                if country not in normalized(phrases):
+                    phrases += f' "{country}"'
             professional_phrase = ""
             if intent.profession or intent.industry:
                 domain = normalized(intent.industry or intent.interest or "").split()
@@ -279,25 +369,48 @@ class DiscoveryPipeline:
                 profile_phrase = " ".join(dict.fromkeys(words[:12]))
                 professional_phrase = f'"{profile_phrase}"'
                 if search_place:
-                    professional_phrase += f' "{normalized(search_place)}"'
-                if intent.location.country and primary_place != intent.location.country:
-                    professional_phrase += f' "{country_name(intent.location.country)}"'
+                    professional_phrase += (
+                        f' "{normalized(search_place)}"'
+                    )
+                if (
+                    intent.location.country
+                    and primary_place != intent.location.country
+                ):
+                    professional_phrase += (
+                        f' "{country_name(intent.location.country)}"'
+                    )
             interest_only = (
                 intent.interest and not intent.profession and not intent.industry
             )
             preferred = (
                 ("X", "YouTube", "Instagram") if interest_only else ("LinkedIn",)
             )
+            if plan is not None:
+                preferred = tuple(plan.platforms)
             rules = sorted(
-                PROFILE_RULES, key=lambda rule: rule.platform not in preferred
+                (
+                    rule
+                    for rule in PROFILE_RULES
+                    if plan is None or rule.platform in preferred
+                ),
+                key=lambda rule: rule.platform not in preferred,
             )
+            rules = rules[: min(len(rules), self.max_search_requests)]
+            initial_phrases = phrases
+            initial_professional_phrase = professional_phrase
+            if plan is not None and plan.query_variants:
+                initial_phrases = semantic_search_terms(
+                    plan.query_variants[0],
+                    normalized(search_place or ""),
+                )
+                initial_professional_phrase = initial_phrases
             tasks = [
                 asyncio.create_task(
                     self.search_platform(
                         rule,
-                        phrases,
+                        initial_phrases,
                         intent,
-                        professional_phrase,
+                        initial_professional_phrase,
                         trace,
                     )
                 )
@@ -316,6 +429,21 @@ class DiscoveryPipeline:
                 "discovery_coverage available=%s total=%s", len(available), len(tasks)
             )
             ranked = [profile for result in available for profile in result]
+            if plan is not None and trace is not None:
+                trace.search_rounds.append({
+                    "round": 1,
+                    "strategies": plan.strategies,
+                    "queries": list(dict.fromkeys(
+                        audit.query
+                        for audit in trace.searches
+                        if audit.round == 1
+                    )),
+                    "unique_before": 0,
+                    "unique_after": len({
+                        profile.url for _, profile in ranked
+                    }),
+                    "reason": plan.reason,
+                })
             if not ranked:
                 try:
                     async with asyncio.timeout_at(
@@ -325,7 +453,92 @@ class DiscoveryPipeline:
                 except TimeoutError:
                     logger.info("discovery_fallback_budget_exhausted")
             if not available and not ranked:
+                if trace is not None:
+                    trace.final_stopping_reason = "all_primary_sources_failed"
                 raise ProviderError("all_searches_failed")
+            if plan is not None:
+                target = min(plan.target_count, 20)
+                if len(ranked) < target:
+                    round_number = 2
+                    reasons = (
+                        f"initial_round_returned_{len(ranked)}_of_{target}"
+                    )
+                    if trace is not None:
+                        trace.replanning_reasons.append(reasons)
+                    strategy_queries = plan.query_variants[: plan.max_rounds]
+                    adaptive_results = []
+                    adaptive_queries = []
+                    if "company_first" in plan.strategies and search_place:
+                        for role_name in (
+                            intent.profession,
+                            "ceo",
+                            "cto",
+                            "founder",
+                        ):
+                            if not role_name:
+                                continue
+                            industry_name = intent.industry or intent.interest
+                            if industry_name:
+                                company_results = await self.leadership_search(
+                                    intent,
+                                    query,
+                                    search_place,
+                                    role_name,
+                                    industry_name,
+                                    trace,
+                                )
+                                adaptive_results.extend(company_results)
+                    for variant in strategy_queries:
+                        if len({profile.url for _, profile in ranked}) >= target:
+                            break
+                        for rule in rules[:2]:
+                            query_variant = semantic_search_terms(
+                                variant,
+                                normalized(search_place or ""),
+                            )
+                            adaptive_queries.append(
+                                f"{rule.platform}:{variant}"
+                            )
+                            try:
+                                result = await asyncio.wait_for(
+                                    self.search_platform(
+                                        rule,
+                                        query_variant,
+                                        intent,
+                                        query_variant,
+                                        trace,
+                                        round_number,
+                                    ),
+                                    timeout=max(
+                                        1,
+                                        deadline
+                                        - asyncio.get_running_loop().time(),
+                                    ),
+                                )
+                            except (TimeoutError, ProviderError):
+                                continue
+                            if result:
+                                adaptive_results.extend(result)
+                    for _, profile in adaptive_results:
+                        if profile.url not in {
+                            existing.url for _, existing in ranked
+                        }:
+                            ranked.append((1, profile))
+                    if trace is not None:
+                        trace.search_rounds.append({
+                            "round": round_number,
+                            "strategies": plan.strategies,
+                            "queries": list(dict.fromkeys(adaptive_queries)),
+                            "unique_before": len(
+                                {profile.url for _, profile in ranked}
+                            ) - len(
+                                {profile.url for _, profile in adaptive_results}
+                            ),
+                            "unique_after": len(
+                                {profile.url for _, profile in ranked}
+                            ),
+                            "reason": reasons,
+                        })
             if ranked and self.relevance_evaluator is not None:
                 ranked = await self.evaluate_ranked(
                     query, intent, ranked, trace
@@ -365,12 +578,28 @@ class DiscoveryPipeline:
                                 ]
                 except (TimeoutError, asyncio.CancelledError):
                     logger.info("contact_enrichment_budget_exhausted")
-            unified = consolidate(ranked)
+            unified = consolidate(ranked, trace)
             if trace is not None:
                 trace.deduplicated = len(ranked) - len(unified)
                 trace.final = min(len(unified), 20)
                 trace.duration_ms = round((perf_counter() - started) * 1000)
-                trace.provider_request_usage = len(trace.searches)
+                trace.provider_request_usage = len(trace.searches) + sum(
+                    int(item.get("search_requests", 0))
+                    + int(item.get("scrape_requests", 0))
+                    + int(item.get("llm_calls", 0))
+                    for item in trace.contact_enrichment
+                )
+                if len(unified) >= getattr(plan, "target_count", 20):
+                    trace.final_stopping_reason = "target_count_reached"
+                elif (
+                    plan is not None
+                    and len(trace.search_rounds) >= plan.max_rounds
+                ):
+                    trace.final_stopping_reason = "adaptive_round_budget_exhausted"
+                elif asyncio.get_running_loop().time() >= deadline:
+                    trace.final_stopping_reason = "discovery_deadline_exhausted"
+                else:
+                    trace.final_stopping_reason = "insufficient_new_results"
             return unified[:20]
 
     async def enrich_ranked(
@@ -444,6 +673,7 @@ class DiscoveryPipeline:
                     "scrape_requests": outcome.scrape_requests,
                     "llm_calls": outcome.llm_calls,
                     "errors": list(outcome.errors),
+                    "providers": list(outcome.providers),
                 })
         return [
             (score, updated.get(candidate.url, candidate))
@@ -463,9 +693,64 @@ class DiscoveryPipeline:
             )
         except (ProviderError, TimeoutError) as exc:
             if trace is not None:
-                trace.relevance_evaluator_error = str(exc)
+                trace.relevance_evaluator_error = (
+                    "timeout"
+                    if isinstance(exc, TimeoutError)
+                    else str(exc)
+                )
             logger.warning("relevance_evaluation_failed reason=%s", exc)
-            return ranked
+            for _score, candidate in ranked:
+                reason, deterministic_score = score_evidence(intent, candidate)
+                if deterministic_score > 0 and location_matches(intent, candidate):
+                    record = {
+                        "candidate_id": candidate.url,
+                        "decision": "needs_verification",
+                        "accepted": False,
+                        "entity_type": "unknown",
+                        "reasons": [
+                            "AI relevance validation timed out; deterministic evidence is insufficient for acceptance."
+                        ],
+                        "missing_or_uncertain": [
+                            "Independent AI role, industry, and evidence verification"
+                        ],
+                        "match_explanation": "Potential match retained for bounded verification.",
+                        "role_evidence": candidate.headline or candidate.topical_text,
+                        "location_evidence": candidate.location,
+                        "industry_evidence": candidate.topical_text,
+                        "source_urls": list(dict.fromkeys([
+                            candidate.hit.url,
+                            *(item.url for item in candidate.corroboration),
+                        ])),
+                    }
+                    if trace is not None:
+                        trace.candidate_evaluations.append(record)
+                        trace.needs_verification.append(record)
+                else:
+                    record = {
+                        "candidate_id": candidate.url,
+                        "decision": "rejected",
+                        "accepted": False,
+                        "entity_type": "unknown",
+                        "reasons": [
+                            f"Deterministic validation rejected candidate: {reason}."
+                        ],
+                        "missing_or_uncertain": [],
+                        "match_explanation": "",
+                        "role_evidence": candidate.headline or candidate.topical_text,
+                        "location_evidence": candidate.location,
+                        "industry_evidence": candidate.topical_text,
+                        "source_urls": list(dict.fromkeys([
+                            candidate.hit.url,
+                            *(item.url for item in candidate.corroboration),
+                        ])),
+                    }
+                    if trace is not None:
+                        trace.candidate_evaluations.append(record)
+            if trace is not None:
+                trace.replanning_reasons.append(
+                    "relevance_evaluator_timeout_or_failure"
+                )
+            return []
 
         filtered: list[tuple[int, Evidence]] = []
         selected_ids = {
@@ -481,25 +766,49 @@ class DiscoveryPipeline:
                 if trace is not None:
                     trace.candidate_evaluations.append({
                         "candidate_id": candidate.url,
-                        "decision": "not_evaluated",
+                        "decision": "needs_verification",
+                        "accepted": False,
                         "reasons": ["The evaluator did not return a result for this candidate."],
-                        "missing_or_uncertain": [],
-                        "match_explanation": "",
+                        "missing_or_uncertain": ["AI relevance validation"],
+                        "match_explanation": "Potential match retained for bounded verification.",
                     })
-                filtered.append((score, candidate))
+                    trace.needs_verification.append(
+                        trace.candidate_evaluations[-1]
+                    )
                 continue
             record = evaluation.model_dump(mode="json")
-            record["decision"] = "accepted" if evaluation.accepted else "rejected"
+            record["decision"] = evaluation.decision
             record["role_evidence"] = candidate.headline or candidate.topical_text
             record["location_evidence"] = candidate.location
             record["industry_evidence"] = candidate.topical_text
-            record["source_urls"] = [
+            record["source_urls"] = list(dict.fromkeys([
                 candidate.hit.url,
                 *(item.url for item in candidate.corroboration),
-            ]
+            ]))
             if trace is not None:
                 trace.candidate_evaluations.append(record)
-            if evaluation.accepted:
+                if evaluation.decision == "needs_verification":
+                    trace.needs_verification.append(record)
+            if not candidate.location:
+                record["decision"] = "needs_verification"
+                record["accepted"] = False
+                record["reasons"] = [
+                    "Professional evidence is present, but location evidence was not independently verified."
+                ]
+                record["missing_or_uncertain"] = ["Verified geographic location"]
+                if trace is not None:
+                    trace.needs_verification.append(record)
+                continue
+            if not location_matches(intent, candidate):
+                record["decision"] = "rejected"
+                record["accepted"] = False
+                record["reasons"] = [
+                    "Observed location is inconsistent with the requested geographic scope."
+                ]
+                if trace is not None:
+                    trace.candidate_evaluations[-1] = record
+                continue
+            if evaluation.accepted or evaluation.decision == "needs_verification":
                 filtered.append((score, candidate))
         return filtered
 
@@ -554,13 +863,19 @@ class DiscoveryPipeline:
     async def audited_search(
         self, query: str, label: str, trace: DiscoveryTrace | None
     ) -> tuple[tuple[SearchHit, ...], SearchTrace]:
-        audit = SearchTrace(label, query)
+        audit = SearchTrace(
+            label,
+            query,
+            provider=getattr(self.search, "provider", ""),
+        )
         if trace is not None:
             trace.searches.append(audit)
         try:
             hits = await self.search.search(query)
         except ProviderError as exc:
             audit.error = str(exc)
+            audit.provider_status = getattr(exc, "status_code", None)
+            audit.provider_category = getattr(exc, "category", "provider_error")
             return (), audit
         except asyncio.CancelledError:
             audit.error = "budget"
@@ -581,7 +896,18 @@ class DiscoveryPipeline:
         roles = terms(original) & terms(
             f"{intent.profession or ''} {intent.audience or ''}"
         )
-        role = next((item for item in ("owner", "founder") if item in roles), None)
+        role = next(
+            (
+                item
+                for item in (
+                    "owner", "founder", "cofounder", "ceo", "cto", "cfo",
+                    "cio", "cmo", "coo", "president", "director", "head",
+                    "recruiter", "executive",
+                )
+                if item in roles
+            ),
+            None,
+        )
         if role and intent.target_type == "individual":
             industry = normalized(intent.industry or "") or " ".join(
                 word
@@ -611,6 +937,13 @@ class DiscoveryPipeline:
                 f"{hit.title} {hit.snippet}"
             ):
                 audit.relevance += 1
+                audit.candidate_decisions.append({
+                    "source_url": hit.url,
+                    "name": hit.title,
+                    "stage": "business_entity",
+                    "decision": "rejected",
+                    "reason": "The result was not a verifiable official organization for the requested industry.",
+                })
                 continue
             organization, host = identity
             audit.extracted += 1
@@ -679,11 +1012,24 @@ class DiscoveryPipeline:
         hits, audit = await self.audited_search(lookup, "Business evidence", trace)
         claims: dict[tuple[str, str], list[LeadershipEvidence]] = {}
         for hit in hits:
+            claim_count = 0
             for claim in leadership_evidence(
                 hit, role=role, industry=industry, city=place
             ):
+                claim_count += 1
                 key = (normalized(claim.name), normalized(claim.organization))
                 claims.setdefault(key, []).append(claim)
+            if claim_count == 0:
+                audit.candidate_decisions.append({
+                    "source_url": hit.url,
+                    "name": hit.title,
+                    "stage": "business_evidence",
+                    "decision": "rejected",
+                    "reason": (
+                        "Relevant business evidence did not contain a safely "
+                        "extractable named individual with current role and location."
+                    ),
+                })
         audit.extracted = len(claims)
         audit.relevance = len(hits) - min(
             len(hits), len({claim.hit for group in claims.values() for claim in group})
@@ -798,6 +1144,7 @@ class DiscoveryPipeline:
         intent: Intent,
         professional_phrase: str,
         trace: DiscoveryTrace | None,
+        round_number: int = 1,
     ) -> list[tuple[int, Evidence]] | None:
         scope = rule.search_site
         suffix = ""
@@ -822,7 +1169,12 @@ class DiscoveryPipeline:
         )
         for variant in (selected_variant,):
             query = f"site:{scope} {variant}{suffix}"
-            audit = SearchTrace(rule.platform, query)
+            audit = SearchTrace(
+                rule.platform,
+                query,
+                provider=getattr(self.search, "provider", ""),
+                round=round_number,
+            )
             if trace is not None:
                 trace.searches.append(audit)
             try:
@@ -833,6 +1185,8 @@ class DiscoveryPipeline:
                 break
             except ProviderError as exc:
                 audit.error = str(exc)
+                audit.provider_status = getattr(exc, "status_code", None)
+                audit.provider_category = getattr(exc, "category", "provider_error")
                 logger.warning(
                     "search_failed platform=%s reason=%s", rule.platform, exc
                 )
@@ -845,24 +1199,70 @@ class DiscoveryPipeline:
             audit.normalized = len(hits)
             for hit in hits:
                 if not rule.canonical_url(hit.url):
+                    audit.candidate_decisions.append({
+                        "source_url": hit.url,
+                        "name": hit.title,
+                        "stage": "url_validation",
+                        "decision": "rejected",
+                        "reason": "URL does not match a supported canonical profile path.",
+                    })
                     continue
                 audit.valid_urls += 1
                 profile = extract_profile(rule, hit)
                 if profile is None:
+                    audit.candidate_decisions.append({
+                        "source_url": hit.url,
+                        "name": hit.title,
+                        "stage": "extraction",
+                        "decision": "rejected",
+                        "reason": "Profile identity or role evidence could not be extracted safely.",
+                    })
                     continue
                 audit.extracted += 1
                 reason, score = score_evidence(intent, profile)
                 if score:
                     audit.accepted += 1
+                    audit.candidate_decisions.append({
+                        "source_url": hit.url,
+                        "name": profile.name,
+                        "stage": "deterministic_relevance",
+                        "decision": "needs_ai_verification",
+                        "reason": "Deterministic role, entity, and location checks passed.",
+                    })
                     ranked.append((score, profile))
                 elif reason == "audience":
                     audit.audience += 1
+                    audit.candidate_decisions.append({
+                        "source_url": hit.url,
+                        "name": profile.name,
+                        "stage": "audience_role",
+                        "decision": "rejected",
+                        "reason": "Professional role or industry evidence did not match the requested audience.",
+                    })
                 elif reason == "location":
                     audit.location += 1
                     if not profile.location:
                         missing.setdefault(profile.url, profile)
+                    audit.candidate_decisions.append({
+                        "source_url": hit.url,
+                        "name": profile.name,
+                        "stage": "geographic_validation",
+                        "decision": "needs_verification" if not profile.location else "rejected",
+                        "reason": (
+                            "Location evidence is missing and requires bounded verification."
+                            if not profile.location
+                            else "Observed location is inconsistent with the requested geography."
+                        ),
+                    })
                 else:
                     audit.relevance += 1
+                    audit.candidate_decisions.append({
+                        "source_url": hit.url,
+                        "name": profile.name,
+                        "stage": "entity_or_relevance",
+                        "decision": "rejected",
+                        "reason": "Candidate was disqualified as an unsupported entity or unrelated profile.",
+                    })
             if ranked:
                 break
         if not completed:
@@ -877,6 +1277,21 @@ class DiscoveryPipeline:
                         )
                     )
                     ranked.extend(check for check in checks if check is not None)
+                    accepted_urls = {
+                        evidence.url
+                        for check in checks
+                        if check is not None
+                        for _, evidence in [check]
+                    }
+                    for candidate in missing.values():
+                        if candidate.url not in accepted_urls:
+                            audit.candidate_decisions.append({
+                                "source_url": candidate.url,
+                                "name": candidate.name,
+                                "stage": "location_verification",
+                                "decision": "needs_verification",
+                                "reason": "Missing location evidence was not confirmed within the bounded verification queue.",
+                            })
             except TimeoutError:
                 logger.info("location_verification_budget platform=%s", rule.platform)
         return ranked
@@ -900,13 +1315,19 @@ class DiscoveryPipeline:
         if place:
             query += f' "{normalized(place)}"'
         query += " location"
-        audit = SearchTrace(rule.platform, query)
+        audit = SearchTrace(
+            rule.platform,
+            query,
+            provider=getattr(self.search, "provider", ""),
+        )
         if trace is not None:
             trace.searches.append(audit)
         try:
             hits = await self.search.search(query)
         except ProviderError as exc:
             audit.error = str(exc)
+            audit.provider_status = getattr(exc, "status_code", None)
+            audit.provider_category = getattr(exc, "category", "provider_error")
             return None
         audit.raw = self.search.raw_count(query)
         audit.normalized = len(hits)

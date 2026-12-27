@@ -35,8 +35,6 @@ class Config:
 def config() -> Config:
     values = {**dotenv_values(Path(".env"), interpolate=False), **os.environ}
     url = values.get("DATABASE_URL") or ""
-    if url.startswith(("postgres://", "postgresql://")):
-        url = "postgresql+psycopg://" + url.split("://", 1)[1]
     origin = (values.get("APP_ORIGIN") or "http://localhost:4000").rstrip("/")
     parsed = urlsplit(origin)
     if (
@@ -55,6 +53,14 @@ def config() -> Config:
         raise ValueError(
             "APP_ORIGIN must be an HTTPS origin or a loopback HTTP origin."
         )
+    if not url and parsed.scheme == "http" and parsed.hostname in {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+    }:
+        url = "sqlite:///workspace.db"
+    if url.startswith(("postgres://", "postgresql://")):
+        url = "postgresql+psycopg://" + url.split("://", 1)[1]
     return Config(
         url,
         origin,

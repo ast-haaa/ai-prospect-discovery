@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING, Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.services.profile_extractor import Evidence
 from app.services.query_service import Intent
@@ -28,6 +28,7 @@ class CandidateEvaluation(BaseModel):
 
     candidate_id: Annotated[str, StringConstraints(min_length=1, max_length=2048)]
     accepted: bool
+    decision: Literal["accepted", "rejected", "needs_verification"] = "accepted"
     entity_type: Literal[
         "individual",
         "company",
@@ -39,6 +40,12 @@ class CandidateEvaluation(BaseModel):
     reasons: list[Annotated[str, Field(min_length=1, max_length=300)]]
     missing_or_uncertain: list[Annotated[str, Field(max_length=300)]]
     match_explanation: Annotated[str, Field(min_length=1, max_length=500)]
+
+    @model_validator(mode="after")
+    def derive_decision(self) -> "CandidateEvaluation":
+        if not self.accepted and self.decision == "accepted":
+            self.decision = "rejected"
+        return self
 
 
 class CandidateEvaluationBatch(BaseModel):

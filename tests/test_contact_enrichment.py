@@ -2,6 +2,7 @@ import asyncio
 from unittest.mock import AsyncMock
 
 import httpx
+from pydantic import SecretStr
 
 from app.platforms.profiles import PROFILE_RULES
 from app.services.contact_enrichment import ContactEnrichmentService
@@ -58,3 +59,41 @@ def test_contact_enrichment_extracts_and_deduplicates_source_contacts() -> None:
     assert all(record.verification_status == "syntactically_valid" for record in first.contacts)
     assert second.search_requests == 0
     assert ("cache_hit",) == second.errors
+
+
+def test_brave_fallback_preserves_graceful_degradation() -> None:
+    async def run():
+        search = AsyncMock()
+        search.search.return_value = ()
+        def handler(request):
+            return httpx.Response(
+                200,
+                json={
+                    "web": {
+                        "results": [{
+                            "url": "https://fixture.example/contact",
+                            "title": "Fixture Contact",
+                            "description": "Public email: fallback@fixture.example",
+                        }]
+                    }
+                },
+            )
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler)
+        ) as client:
+            service = ContactEnrichmentService(
+                client=client,
+                search=search,
+                gemini=None,
+                serper_key=SecretStr("fixture"),
+                brave_key=SecretStr("fixture"),
+                firecrawl_key=None,
+                max_search_requests=8,
+                max_scrape_requests=0,
+                max_llm_calls=0,
+                cache_ttl=3600,
+            )
+            return await service.enrich(candidate())
+    outcome = asyncio.run(run())
+    assert outcome.search_requests == 2
+    assert {record.contact_type for record in outcome.contacts} == {"email"}

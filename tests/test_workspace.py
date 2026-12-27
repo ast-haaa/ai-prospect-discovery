@@ -86,7 +86,7 @@ async def test_pages_and_session_lifecycle(db_url):
         for path in ("", "login", "signup", "forgot-password", "reset-password", "privacy", "docs"):
             assert (await c.get("/" + path)).status_code == 200
         assert 'id="search-form"' not in (await c.get("/")).text
-        for page in ("", "/history", "/saved", "/inspector", "/settings"):
+        for page in ("", "/history", "/saved", "/import", "/inspector", "/settings"):
             r = await c.get("/dashboard" + page)
             assert r.status_code == 303 and r.headers["location"] == "/login"
         credentials = await register(c)
@@ -98,7 +98,7 @@ async def test_pages_and_session_lifecycle(db_url):
             assert db.scalar(select(User.password_hash)).startswith("$argon2id$")
             assert db.get(UserSession, digest(token))
             assert not db.get(UserSession, token)
-        for page in ("", "/history", "/saved", "/settings"):
+        for page in ("", "/history", "/saved", "/import", "/inspector", "/settings"):
             r = await c.get("/dashboard" + page)
             assert r.status_code == 200 and "no-store" in r.headers["cache-control"]
         assert (await c.patch(API+"profile", json={"name": "Updated Reader"})).status_code == 200

@@ -69,6 +69,17 @@ class EnrichmentOutcome:
     scrape_requests: int
     llm_calls: int
     errors: tuple[str, ...]
+    providers: tuple[str, ...] = ()
+
+
+def provider_error_detail(exc: ProviderError) -> str:
+    status = getattr(exc, "status_code", None)
+    category = getattr(exc, "category", "provider_error")
+    return (
+        f"{category}:http_{status}"
+        if status is not None
+        else f"{category}:{exc}"
+    )
 
 
 class ContactEnrichmentService:
@@ -85,6 +96,8 @@ class ContactEnrichmentService:
         max_llm_calls: int,
         cache_ttl: float,
         max_enrichment_candidates: int = 4,
+        apollo_key=None,
+        apollo_enabled=False,
     ) -> None:
         self.client = client
         self.search = search
@@ -92,6 +105,8 @@ class ContactEnrichmentService:
         self.serper_key = serper_key
         self.brave_key = brave_key
         self.firecrawl_key = firecrawl_key
+        self.apollo_key = apollo_key
+        self.apollo_enabled = apollo_enabled
         self.max_search_requests = max_search_requests
         self.max_scrape_requests = max_scrape_requests
         self.max_llm_calls = max_llm_calls
@@ -153,6 +168,76 @@ class ContactEnrichmentService:
                     ))
         return tuple(hits)
 
+    async def apollo_people_search(
+        self, candidate: Evidence
+    ) -> tuple[ContactRecord, ...]:
+        if not self.apollo_enabled or self.apollo_key is None:
+            return ()
+        data = await request_json(
+            self.client,
+            "POST",
+            "https://api.apollo.io/api/v1/mixed_people/api_search",
+            max_bytes=262_144,
+            deadline=12,
+            attempts=1,
+            headers={
+                "x-api-key": self.apollo_key.get_secret_value(),
+                "Content-Type": "application/json",
+            },
+            payload={
+                "q_keywords": candidate.name,
+                "person_locations": [candidate.location],
+                "per_page": 3,
+                "page": 1,
+            },
+        )
+        people = data.get("people") if isinstance(data, dict) else None
+        records: dict[tuple[str, str], ContactRecord] = {}
+        if not isinstance(people, list):
+            return ()
+        now = datetime.now(UTC).isoformat()
+        for person in people[:3]:
+            if not isinstance(person, dict):
+                continue
+            name = person.get("name")
+            if not isinstance(name, str) or name.strip().casefold() != candidate.name.casefold():
+                continue
+            email = person.get("email")
+            if isinstance(email, str) and email:
+                record = ContactRecord(
+                    contact_type="email",
+                    contact_value=email.strip().lower(),
+                    source_url="https://app.apollo.io/#/people/" + str(person.get("id", "")),
+                    source_type="search_result",
+                    supporting_evidence="Apollo People Search returned this record for the matched candidate.",
+                    attribution_status="source_attributed",
+                    verification_status="source_supported",
+                    discovered_at=now,
+                )
+                records[(record.contact_type, record.contact_value)] = record
+            phone = person.get("phone_numbers")
+            if isinstance(phone, list):
+                for item in phone:
+                    if not isinstance(item, dict):
+                        continue
+                    raw = item.get("sanitized_number") or item.get("raw_number")
+                    if not isinstance(raw, str):
+                        continue
+                    normalized = self.normalized_phone(raw)
+                    if normalized:
+                        record = ContactRecord(
+                            contact_type="phone",
+                            contact_value=normalized,
+                            source_url="https://app.apollo.io/#/people/" + str(person.get("id", "")),
+                            source_type="search_result",
+                            supporting_evidence="Apollo People Search returned a source phone number.",
+                            attribution_status="source_attributed",
+                            verification_status="source_supported",
+                            discovered_at=now,
+                        )
+                        records[(record.contact_type, record.contact_value)] = record
+        return tuple(records.values())
+
     async def firecrawl_scrape(
         self, url: str
     ) -> tuple[str, str | None]:
@@ -161,7 +246,7 @@ class ContactEnrichmentService:
         data = await request_json(
             self.client,
             "POST",
-            "https://api.firecrawl.dev/v1/scrape",
+            "https://api.firecrawl.dev/v2/scrape",
             max_bytes=1_048_576,
             deadline=12,
             attempts=2,
@@ -217,10 +302,12 @@ class ContactEnrichmentService:
                 scrape_requests=0,
                 llm_calls=0,
                 errors=("cache_hit",),
+                providers=("cache",),
             )
 
         records: dict[tuple[str, str], ContactRecord] = {}
         errors: list[str] = []
+        providers: list[str] = []
         search_requests = 0
         scrape_requests = 0
         llm_calls = 0
@@ -234,7 +321,11 @@ class ContactEnrichmentService:
             hits = await self.search.search(query)
             search_requests += 1
         except (ProviderError, TimeoutError) as exc:
-            errors.append(f"primary_search:{exc}")
+            errors.append(
+                f"primary_search:{provider_error_detail(exc)}"
+                if isinstance(exc, ProviderError)
+                else "primary_search:timeout"
+            )
 
         if len(hits) < 2:
             try:
@@ -242,7 +333,11 @@ class ContactEnrichmentService:
                 search_requests += 1
                 hits = tuple(dict.fromkeys((*hits, *fallback)))
             except (ProviderError, TimeoutError) as exc:
-                errors.append(f"brave_search:{exc}")
+                errors.append(
+                    f"brave_search:{provider_error_detail(exc)}"
+                    if isinstance(exc, ProviderError)
+                    else "brave_search:timeout"
+                )
 
         for hit in hits[: self.max_search_requests]:
             for link in extract_contacts_from_snippet(
@@ -253,6 +348,19 @@ class ContactEnrichmentService:
                 )
                 if record is not None:
                     records[(record.contact_type, record.contact_value)] = record
+
+        if self.apollo_enabled and self.apollo_key is not None:
+            providers.append("apollo")
+            try:
+                apollo_records = await self.apollo_people_search(candidate)
+                for record in apollo_records:
+                    records[(record.contact_type, record.contact_value)] = record
+            except (ProviderError, TimeoutError) as exc:
+                errors.append(
+                    f"apollo:{provider_error_detail(exc)}"
+                    if isinstance(exc, ProviderError)
+                    else "apollo:timeout"
+                )
 
         official_urls: list[str] = []
         for hit in hits:
@@ -286,7 +394,14 @@ class ContactEnrichmentService:
                             )
                             records[(record.contact_type, record.contact_value)] = record
                 except (ProviderError, TimeoutError, ValueError) as exc:
-                    errors.append(f"firecrawl_or_gemini:{exc}")
+                    if isinstance(exc, ProviderError):
+                        errors.append(
+                            f"firecrawl_or_gemini:{provider_error_detail(exc)}"
+                        )
+                    elif isinstance(exc, TimeoutError):
+                        errors.append("firecrawl_or_gemini:timeout")
+                    else:
+                        errors.append("firecrawl_or_gemini:invalid_response")
 
         result = tuple(records.values())
         self._cache[candidate.url] = (
@@ -300,4 +415,5 @@ class ContactEnrichmentService:
             scrape_requests=scrape_requests,
             llm_calls=llm_calls,
             errors=tuple(errors),
+            providers=tuple(providers),
         )

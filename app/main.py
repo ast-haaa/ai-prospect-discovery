@@ -15,6 +15,7 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from app.config import Settings
 from app.schemas import DiscoveryRequest, DiscoveryResponse
+from app.services.agent_planner import AgentPlanner
 from app.services.contact_enrichment import ContactEnrichmentService
 from app.services.llm_service import GeminiIntent
 from app.services.prospect_service import (
@@ -27,7 +28,7 @@ from app.services.relevance_evaluator import GeminiRelevanceEvaluator
 from app.services.search_service import SearchIndex
 from app.utils.rate_limit import DiscoveryBudget
 from app.utils.request_limits import DiscoveryBodyLimit
-from app.workspace import accounts, pages, records
+from app.workspace import accounts, imports, pages, records
 from app.workspace.discovery import dashboard_discovery
 from app.workspace.guards import WorkspaceGuard
 
@@ -49,8 +50,22 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
                 client, settings.gemini_key, settings.gemini_model
             )
             search = SearchIndex(
-                client, settings.search_provider, settings.search_key
+                client,
+                settings.search_provider,
+                settings.search_key,
+                (
+                    "brave"
+                    if settings.search_provider == "serper"
+                    else "serper"
+                ),
+                (
+                    settings.brave_key
+                    if settings.search_provider == "serper"
+                    else settings.serper_key
+                ),
+                settings.enrichment_cache_ttl,
             )
+            application.state.search_index = search
             contact_enrichment = (
                 ContactEnrichmentService(
                     client=client,
@@ -59,6 +74,8 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
                     serper_key=settings.serper_key,
                     brave_key=settings.brave_key,
                     firecrawl_key=settings.firecrawl_key,
+                    apollo_key=settings.apollo_key,
+                    apollo_enabled=settings.apollo_enabled,
                     max_search_requests=settings.max_search_requests,
                     max_scrape_requests=settings.max_scrape_requests,
                     max_llm_calls=settings.max_llm_calls,
@@ -75,6 +92,9 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
                 if settings.ai_relevance_enabled
                 else None,
                 contact_enrichment,
+                AgentPlanner(gemini),
+                settings.discovery_timeout_seconds,
+                settings.max_search_requests,
             )
         try:
             yield
@@ -94,6 +114,7 @@ app.mount("/static", StaticFiles(directory=static), name="static")
 app.include_router(pages.router)
 app.include_router(accounts.router)
 app.include_router(records.router)
+app.include_router(imports.router)
 
 
 @app.exception_handler(OperationalError)

@@ -17,6 +17,8 @@ class Settings:
     serper_key: SecretStr | None
     brave_key: SecretStr | None
     firecrawl_key: SecretStr | None
+    apollo_key: SecretStr | None
+    apollo_enabled: bool
     contact_enrichment_enabled: bool
     max_enrichment_candidates: int
     max_search_requests: int
@@ -71,6 +73,9 @@ class Settings:
 
         serper_key = key("SERPER_API_KEY")
         brave_key = key("BRAVE_API_KEY")
+        apollo_enabled = value("APOLLO_ENABLED", "false").lower()
+        if apollo_enabled not in {"true", "false"}:
+            raise ValueError("APOLLO_ENABLED must be true or false.")
         return cls(
             key("GEMINI_API_KEY"),
             model,
@@ -80,6 +85,8 @@ class Settings:
             serper_key,
             brave_key,
             key("FIRECRAWL_API_KEY"),
+            key("APOLLO_API_KEY"),
+            apollo_enabled == "true",
             enrichment_enabled == "true",
             bounded_int("MAX_ENRICHMENT_CANDIDATES", "4", 1, 20),
             bounded_int("MAX_SEARCH_REQUESTS_PER_DISCOVERY", "8", 1, 50),

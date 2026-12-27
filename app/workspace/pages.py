@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from .database import config, database
-from .models import Bookmark, History, User
+from .models import Bookmark, History, ImportedProspect, User
 from .records import timestamp
 from .security import current_user
 
@@ -18,11 +18,11 @@ router = APIRouter(include_in_schema=False)
 templates = Jinja2Templates(directory=Path(__file__).resolve().parents[1] / "templates")
 PLATFORMS = ("LinkedIn", "Instagram", "Facebook", "YouTube", "X", "Threads")
 EXAMPLES = (
-    "Startup founders in London UK",
-    "Digital marketing agency owners in New York USA",
-    "Restaurant owners in Dubai UAE",
-    "Football lovers in Washington DC in USA",
-    "Cricket lovers in Ahmedabad India",
+    "Find SaaS founders in London",
+    "CEOs of fintech companies in New York",
+    "Engineering leaders in Berlin",
+    "Recruiters at enterprise software companies",
+    "Business owners in Dubai",
 )
 templates.env.filters["timestamp"] = timestamp
 templates.env.filters["initials"] = lambda name: "".join(
@@ -101,6 +101,26 @@ def inspector(
         row=row,
         history_id=history_id,
     )
+
+
+@router.get("/dashboard/import")
+def import_page(request: Request, workspace: Workspace):
+    user, db = workspace
+    rows = db.scalars(
+        select(ImportedProspect)
+        .where(ImportedProspect.user_id == user.id)
+        .order_by(ImportedProspect.created_at.desc(), ImportedProspect.id)
+        .limit(100)
+    )
+    return render(
+        request,
+        "import.html",
+        user=user,
+        section="Import & Enrich",
+        rows=list(rows),
+    )
+
+
 
 
 FilterText = Annotated[str, Query(max_length=300)]

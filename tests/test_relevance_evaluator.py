@@ -118,3 +118,65 @@ def test_gemini_relevance_output_uses_structured_schema() -> None:
 
     evaluations = asyncio.run(run())
     assert evaluations[candidate.url].accepted is True
+
+
+class TimeoutEvaluator:
+    max_candidates = 8
+
+    async def evaluate(self, query, intent, candidates):
+        raise TimeoutError()
+
+
+def test_failed_relevance_validation_is_fail_closed_for_failed_trace():
+    india = Intent.model_validate({
+        "audience": "SaaS founders",
+        "interest": None,
+        "profession": "founder",
+        "industry": "SaaS",
+        "target_type": "individual",
+        "location": {
+            "city": None,
+            "state": None,
+            "country": "India",
+        },
+    })
+    rule = next(rule for rule in PROFILE_RULES if rule.platform == "LinkedIn")
+    media = extract_profile(
+        rule,
+        SearchHit(
+            url="https://www.linkedin.com/in/the-young-founder-show",
+            title="The Young Founder Show - Media channel",
+            snippet="SaaS founder interviews · Location: Bengaluru, India",
+            source="fixture",
+        ),
+    )
+    ambiguous = extract_profile(
+        rule,
+        SearchHit(
+            url="https://www.linkedin.com/in/wahyu-putra",
+            title="Wahyu Putra - Founder",
+            snippet="Founder · Location: Dubai, India",
+            source="fixture",
+        ),
+    )
+    assert media is not None
+    assert ambiguous is not None
+    pipeline = DiscoveryPipeline(
+        gemini=None,
+        search=None,
+        relevance_evaluator=TimeoutEvaluator(),
+    )
+    trace = DiscoveryTrace()
+    ranked = [(5, media), (4, ambiguous)]
+    filtered = asyncio.run(
+        pipeline.evaluate_ranked(
+            "SaaS founders in India",
+            india,
+            ranked,
+            trace,
+        )
+    )
+    assert filtered == []
+    assert trace.relevance_evaluator_error == "timeout"
+    assert len(trace.candidate_evaluations) == 2
+    assert {item["decision"] for item in trace.candidate_evaluations} == {"rejected"}
