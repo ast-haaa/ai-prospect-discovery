@@ -193,11 +193,54 @@ def matches_city(city: str, state: str | None, observed: str) -> bool:
 
 
 def location_matches(intent: Intent, profile: Evidence) -> bool:
+    location_text = normalized(profile.location)
+    requested_country = COUNTRY_NAMES.get(
+        normalized(intent.location.country or ""),
+        normalized(intent.location.country or ""),
+    )
+    country_labels = set(COUNTRY_NAMES)
+    observed_countries = {
+        COUNTRY_NAMES.get(normalized(word), "")
+        for word in location_text.split()
+        if normalized(word) in country_labels
+    } - {""}
+    for alias_group in ALIASES:
+        if not any(alias in location_text.split() for alias in alias_group):
+            continue
+        explicit_country_labels = [
+            label
+            for label in COUNTRY_NAMES
+            if normalized(label) in location_text.split()
+        ]
+        if explicit_country_labels and not any(
+            normalized(label) in alias_group
+            for label in explicit_country_labels
+        ):
+            if requested_country:
+                return False
+    if (
+        requested_country
+        and observed_countries
+        and requested_country not in observed_countries
+    ):
+        return False
     area = intent.location
     if not profile.location:
         return not (area.city or area.state or area.country)
 
     city_obs, state_obs, country_obs = parse_location_parts(profile.location)
+    if (
+        intent.location_aliases
+        and intent.location.country
+        and city_obs
+        and country_obs
+    ):
+        alias_match = any(
+            matches_place(alias, f"{profile.location} {profile.topical_text}")
+            for alias in intent.location_aliases
+        )
+        if not alias_match:
+            return False
 
     obs_lower = profile.location.lower()
     if area.city and any(sprawl in obs_lower for sprawl in ["-baltimore", "baltimore area"]):
@@ -258,11 +301,12 @@ def score_evidence(intent: Intent, profile: Evidence) -> tuple[str, int]:
             "organization", "organisation", "society", "federation", "foundation",
             "league", "group", "fans", "enthusiasts", "supporters", "podcast",
             "magazine", "agency", "company", "co", "inc", "llc", "ltd", "corp",
+            "show", "radio", "television", "tv", "channel",
             "corporation", "store", "shop", "restaurant", "cafe", "bistro",
             "studio", "studios", "enterprises", "solutions", "services", "official",
             "spy", "tracker", "newsletter", "radar", "bot", "ratings",
             "venture", "ventures", "capital", "partners", "holdings", "builder", "builders",
-            "diaries", "diarie", "diary", "vlog", "vlogs", "channel", "lightning",
+            "diaries", "diarie", "diary", "vlog", "vlogs", "lightning",
             "startup", "startups", "media", "press", "news",
             "tech", "technologies", "software", "app", "platform",
             "lab", "labs", "hub", "hubs", "systems", "brand", "brands",

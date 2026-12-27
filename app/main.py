@@ -1,3 +1,4 @@
+import inspect
 import ipaddress
 import logging
 from collections.abc import AsyncIterator
@@ -8,11 +9,14 @@ from typing import Annotated
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from app.config import Settings
 from app.schemas import DiscoveryRequest, DiscoveryResponse
+from app.services.agent_planner import AgentPlanner
+from app.services.contact_enrichment import ContactEnrichmentService
 from app.services.llm_service import GeminiIntent
 from app.services.prospect_service import (
     DiscoveryPipeline,
@@ -20,9 +24,13 @@ from app.services.prospect_service import (
     UnsupportedQuery,
 )
 from app.services.provider_http import ProviderError
+from app.services.relevance_evaluator import GeminiRelevanceEvaluator
 from app.services.search_service import SearchIndex
 from app.utils.rate_limit import DiscoveryBudget
 from app.utils.request_limits import DiscoveryBodyLimit
+from app.workspace import accounts, imports, pages, records
+from app.workspace.discovery import dashboard_discovery
+from app.workspace.guards import WorkspaceGuard
 
 logger = logging.getLogger(__name__)
 
@@ -38,9 +46,55 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         trust_env=False,
     ) as client:
         if settings.gemini_key and settings.search_key:
+            gemini = GeminiIntent(
+                client, settings.gemini_key, settings.gemini_model
+            )
+            search = SearchIndex(
+                client,
+                settings.search_provider,
+                settings.search_key,
+                (
+                    "brave"
+                    if settings.search_provider == "serper"
+                    else "serper"
+                ),
+                (
+                    settings.brave_key
+                    if settings.search_provider == "serper"
+                    else settings.serper_key
+                ),
+                settings.enrichment_cache_ttl,
+            )
+            application.state.search_index = search
+            contact_enrichment = (
+                ContactEnrichmentService(
+                    client=client,
+                    search=search,
+                    gemini=gemini,
+                    serper_key=settings.serper_key,
+                    brave_key=settings.brave_key,
+                    firecrawl_key=settings.firecrawl_key,
+                    apollo_key=settings.apollo_key,
+                    apollo_enabled=settings.apollo_enabled,
+                    max_search_requests=settings.max_search_requests,
+                    max_scrape_requests=settings.max_scrape_requests,
+                    max_llm_calls=settings.max_llm_calls,
+                    cache_ttl=settings.enrichment_cache_ttl,
+                    max_enrichment_candidates=settings.max_enrichment_candidates,
+                )
+                if settings.contact_enrichment_enabled
+                else None
+            )
             application.state.discovery_service = DiscoveryPipeline(
-                GeminiIntent(client, settings.gemini_key, settings.gemini_model),
-                SearchIndex(client, settings.search_provider, settings.search_key),
+                gemini,
+                search,
+                GeminiRelevanceEvaluator(gemini)
+                if settings.ai_relevance_enabled
+                else None,
+                contact_enrichment,
+                AgentPlanner(gemini),
+                settings.discovery_timeout_seconds,
+                settings.max_search_requests,
             )
         try:
             yield
@@ -52,23 +106,22 @@ app = FastAPI(
     title="Prospect Discovery", debug=False, redoc_url=None, lifespan=lifespan
 )
 app.add_middleware(DiscoveryBodyLimit)
+app.add_middleware(WorkspaceGuard)
 static = Path(__file__).with_name("static")
 app.mount("/static", StaticFiles(directory=static), name="static")
 
 
-@app.get("/", include_in_schema=False)
-async def home() -> FileResponse:
-    return FileResponse(
-        static.with_name("index.html"),
-        headers={
-            "Content-Security-Policy": (
-                "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-                "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
-            ),
-            "X-Content-Type-Options": "nosniff",
-            "Referrer-Policy": "no-referrer",
-        },
-    )
+app.include_router(pages.router)
+app.include_router(accounts.router)
+app.include_router(records.router)
+app.include_router(imports.router)
+
+
+@app.exception_handler(OperationalError)
+@app.exception_handler(ProgrammingError)
+async def workspace_database_error(_request: Request, _exc: Exception) -> JSONResponse:
+    logger.error("Workspace database unavailable. Check DATABASE_URL and migrations.")
+    return JSONResponse({"detail": "The workspace database is unavailable."}, status_code=503)
 
 
 @app.exception_handler(RequestValidationError)
@@ -149,7 +202,12 @@ async def discover_prospects(
             429, "Discovery is busy. Try again shortly.", headers={"Retry-After": "5"}
         )
     try:
-        prospects = await service.discover(payload.query.strip())
+        trace = getattr(request.state, "discovery_trace", None)
+        parameters = inspect.signature(service.discover).parameters
+        if trace is not None and len(parameters) >= 2:
+            prospects = await service.discover(payload.query.strip(), trace)
+        else:
+            prospects = await service.discover(payload.query.strip())
     except UnsupportedQuery:
         raise HTTPException(
             422, "Enter a query describing a prospect audience."
@@ -175,3 +233,6 @@ async def discover_prospects(
 async def health() -> dict[str, str]:
     """Report process liveness without calling or checking external services."""
     return {"status": "ok"}
+
+
+app.include_router(dashboard_discovery(get_discovery_service, discover_prospects))

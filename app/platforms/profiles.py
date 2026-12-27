@@ -36,10 +36,21 @@ class ProfileRule:
                 return None
         except ValueError:
             return None
+
+        # Facebook profile.php?id=<digits> handling
+        if self.platform == "Facebook" and parts.path.rstrip("/") == "/profile.php":
+            query_match = re.search(r"(?:^|&)id=([0-9]{4,25})(?:&|$)", parts.query)
+            if query_match:
+                return f"https://{self.host}/profile.php?id={query_match.group(1)}"
+            return None
+
         match = self.path.fullmatch(parts.path)
-        if not match or match[1].casefold() in self.reserved:
+        if not match:
             return None
         identifier = match[1]
+        first_segment = identifier.split("/")[0].casefold()
+        if first_segment in self.reserved:
+            return None
         if self.platform in {"X", "Instagram", "Facebook", "Threads"}:
             identifier = identifier.lower()
         return f"https://{self.host}/{identifier}"
@@ -109,9 +120,11 @@ PROFILE_RULES = (
     ProfileRule(
         "Facebook",
         "www.facebook.com",
-        frozenset({"facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com"}),
+        frozenset({"facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com", "business.facebook.com"}),
         re.compile(
-            r"/([A-Za-z0-9.-]{3,60}|(?:p|people)/[A-Za-z0-9.-]+(?:/[0-9]+|-[0-9]+))/?",
+            r"/((?:p|people|pages)/[A-Za-z0-9.-]+(?:/[0-9]+|-[0-9]+)?|[A-Za-z0-9.-]{3,60})"
+            r"(?:/(?:about(?:_contact_and_basic_info|_overview)?|photos|services|reviews|videos|mentions))?/?$",
+            re.I,
         ),
         frozenset(
             {
@@ -122,9 +135,7 @@ PROFILE_RULES = (
                 "search",
                 "login",
                 "reels",
-                "pages",
                 "public",
-                "profile.php",
                 "share",
                 "gaming",
                 "settings",

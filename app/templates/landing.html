@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block body %}
+<header class="sitehead"><div class="wrap mast">{{ brand() }}
+<nav aria-label="Main navigation"><a href="#features">Features</a><a href="#how">How it works</a><a href="/docs">API Docs {{ icon('up-right',13) }}</a></nav>
+<div class="head-actions"><a class="signin" href="/login">Sign in</a><a class="btn primary" href="/dashboard">Get Started {{ icon('arrow',16) }}</a></div>
+<details class="mobile-nav"><summary aria-label="Product navigation">{{ icon('menu') }}</summary><div><a href="#features">Features</a><a href="#how">How it works</a><a href="/docs">API Docs</a><a href="/login">Sign in</a></div></details>
+</div></header>
+<main id="main">
+<section class="hero wrap"><div class="hero-copy"><p class="eyebrow"><span class="rule"></span> Multi-platform prospect discovery</p>
+<h1>The right people.<br>One intelligent<br><em>search.</em></h1>
+<p class="lede">Discover relevant prospects across social platforms and find publicly available professional contact information through a single intelligent search.</p>
+<div class="actions"><a class="btn primary" href="/dashboard">Get Started {{ icon('arrow') }}</a><a class="btn quiet" href="/docs">{{ icon('code',17) }} Explore API</a></div></div>
+{% include "network.html" %}</section>
+<div class="source-strip"><div class="wrap sources"><span class="micro">Discovery sources</span>{% for name in platforms %}<span>{{ platform(name,18) }}{{ name }}</span>{% endfor %}</div></div>
+<section id="features" class="wrap section"><p class="eyebrow"><span class="rule"></span> Features</p><h2>Smarter prospect discovery.</h2>
+<div class="features">
+<article><div class="feature-art"><span class="sample-query">{{ icon('search',16) }} Founders in London</span></div><h3>Search in plain language</h3><p>Search by role, interest, and location.</p></article>
+
+<article><div class="feature-art mini-platforms">{% for name in ['LinkedIn','X','Instagram'] %}{{ platform(name,22) }}{% endfor %}</div><h3>Look across platforms</h3><p>Discover public profiles across platforms.</p></article>
+
+<article><div class="feature-art contact-art">{{ icon('mail') }}<span></span>{{ icon('phone') }}<span></span>{{ icon('WhatsApp') }}</div><h3>Find published contacts</h3><p>Find public emails, phone numbers, and WhatsApp links.</p></article>
+
+<article><div class="feature-art"><span class="mini-avatar">SP</span><div class="mini-lines"><i></i><i></i></div></div><h3>Explore unified profiles</h3><p>View matching profiles and contacts together.</p></article>
+</div></section>
+<section id="how" class="walkthrough"><div class="wrap walk-grid"><div><p class="eyebrow"><span class="rule"></span> How it works</p><h2>Inside the workspace.</h2>
+<ol class="steps"><li><b>Describe your audience</b><p>Start with the people you want to find and where they are based.</p></li><li><b>Discover and validate</b><p>Public profile evidence is checked for relevance and location.</p></li><li><b>Explore the results</b><p>Open public links, inspect the response, and save prospects to revisit.</p></li></ol></div>
+<figure class="preview"><figcaption><span>{{ icon('compass',17) }} Workspace preview</span><small>Demo data</small></figcaption><div class="preview-body"><p class="micro">Discover</p><h3>Find prospects</h3><div class="sample-query">{{ icon('search',16) }} Engineering leaders at a SaaS company</div><div class="mini-result"><b>2 prospects</b><span>All platforms</span></div>{% for initials,name,source in [('SP','Sample Prospect','LinkedIn'),('EP','Example Profile','X')] %}<div class="preview-person"><span class="mini-avatar">{{ initials }}</span><div><b>{{ name }}</b><small>Location in result</small></div>{{ platform(source) }}</div>{% endfor %}</div></figure>
+</div></section>
+<section class="wrap final-cta"><h2>Who are you looking for?</h2><a class="btn primary" href="/dashboard">Get Started {{ icon('arrow') }}</a></section></main>
+<footer class="sitefoot"><div class="wrap">{{ brand() }}<nav aria-label="Footer"><a href="#features">Features</a><a href="#how">How it works</a><a href="/docs">API Docs</a><a href="https://github.com/ast-haaa/ai-prospect-discovery">GitHub {{ icon('up-right',13) }}</a><a href="/privacy">Privacy</a></nav></div></footer>
+{% endblock %}

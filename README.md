@@ -23,12 +23,43 @@ python -m venv .venv
 .\.venv\Scripts\python -m pip install --upgrade pip
 .\.venv\Scripts\python -m pip install -r requirements-dev.txt
 Copy-Item .env.example .env
+# Set DATABASE_URL=sqlite:///workspace.db in .env, or provide a PostgreSQL URL.
+.\.venv\Scripts\python -m alembic upgrade head
 .\.venv\Scripts\python -m pytest
 .\.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 4000
 Invoke-RestMethod http://127.0.0.1:4000/health
 ```
 
-Open `http://127.0.0.1:4000/` for the frontend and `/docs` for Swagger. The health response is `{"status":"ok"}`. Configure the ignored `.env` or set server environment variables, which take precedence.
+Open `http://127.0.0.1:4000/` for the public landing page. `/login`, `/signup`, and
+`/dashboard` provide the workspace. `/docs` exposes the Swagger API and `/health`
+returns `{"status":"ok"}`.
+
+Configure the ignored `.env` or set server environment variables, which take precedence.
+
+| Setting | Value |
+| --- | --- |
+| `DATABASE_URL` | Required for authentication, sessions, history, and saved prospects. PostgreSQL is recommended in production; SQLite is suitable for local verification. |
+| `APP_ORIGIN` | Exact browser origin, for example `http://localhost:4000` locally or `https://example.onrender.com` in production. |
+| `SMTP_HOST` | SMTP server used for password recovery. Leave empty to explicitly disable recovery email delivery. |
+| `SMTP_PORT` | SMTP port, default `587`. |
+| `SMTP_MODE` | `starttls` or `ssl`. |
+| `SMTP_FROM` | Sender address used for password recovery mail. |
+| `SMTP_USERNAME` | Optional SMTP login name. |
+| `SMTP_PASSWORD` | Optional SMTP password. |
+
+P0 discovery intelligence settings:
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `AI_RELEVANCE_ENABLED` | `true` | Runs bounded Gemini candidate evaluation after deterministic filtering. |
+| `CONTACT_ENRICHMENT_ENABLED` | `false` | Enables optional contact enrichment for already validated prospects. |
+| `FIRECRAWL_API_KEY` | Empty | Enables optional official-page scraping through Firecrawl. |
+| `MAX_ENRICHMENT_CANDIDATES` | `4` | Maximum prospects considered by enrichment per discovery. |
+| `MAX_SEARCH_REQUESTS_PER_DISCOVERY` | `8` | Maximum enrichment search operations. |
+| `MAX_SCRAPE_REQUESTS_PER_DISCOVERY` | `2` | Maximum official-page scrape operations. |
+| `MAX_LLM_CALLS_PER_DISCOVERY` | `2` | Maximum contact-extraction LLM calls. |
+| `DISCOVERY_TIMEOUT_SECONDS` | `30` | Discovery deadline. |
+| `ENRICHMENT_CACHE_TTL` | `3600` | Contact cache lifetime in seconds. |
 
 | Setting | Value |
 | --- | --- |

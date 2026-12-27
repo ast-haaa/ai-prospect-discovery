@@ -1,0 +1,6 @@
+{% extends "dashboard.html" %}{% from "fields.html" import field,password %}
+{% block content %}<div class="page-intro"><p class="eyebrow"><span class="rule"></span> Your account</p><h1>Settings.</h1><p>Manage your profile and sign-in details.</p></div>
+<div class="settings-group"><div><h2>Profile</h2><p>Your name appears in the workspace.</p></div>
+<form method="post" data-account="profile"><div class="fields">{{field('name','Display name','text','name',100,user.name)}}<div class="field"><span>Account email</span><strong>{{user.email}}</strong></div></div><p class="form-status" role="status"></p><button class="btn quiet">Save changes</button></form></div>
+<div class="settings-group"><div><h2>Change password</h2><p>Updating your password signs out other sessions.</p></div><form method="post" data-account="password"><div class="fields">{{password('current','Current password','current-password')}}{{password('password','New password','new-password',true)}}{{password('confirm','Confirm new password','new-password')}}</div><p class="form-status" role="status"></p><button class="btn quiet">Update password</button></form></div>
+<div class="settings-group"><div><h2>Session</h2><p>Sign out of this browser.</p></div><button class="small-btn" data-logout>{{icon('logout',16)}} Log out</button></div>{% endblock %}

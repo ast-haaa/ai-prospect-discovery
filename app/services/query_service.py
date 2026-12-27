@@ -1,7 +1,7 @@
 from typing import Annotated, Literal
 from unicodedata import category, normalize
 
-from pydantic import StringConstraints, field_validator
+from pydantic import Field, StringConstraints, field_validator
 
 from app.schemas import ContractModel
 
@@ -26,6 +26,14 @@ class Intent(ContractModel):
     industry: IntentText | None
     location: Location
     target_type: Literal["individual", "business", "unsupported"]
+    region: IntentText | None = None
+    location_aliases: list[Annotated[str, StringConstraints(max_length=100)]] = Field(default_factory=list)
+    role_synonyms: list[Annotated[str, StringConstraints(max_length=100)]] = Field(default_factory=list)
+    industry_synonyms: list[Annotated[str, StringConstraints(max_length=100)]] = Field(default_factory=list)
+    explicit_requirements: list[Annotated[str, StringConstraints(max_length=300)]] = Field(default_factory=list)
+    inferred_preferences: list[Annotated[str, StringConstraints(max_length=300)]] = Field(default_factory=list)
+    target_entity: Literal["individual", "company", "organization", "unknown"] = "unknown"
+    target_count: Annotated[int, Field(ge=1, le=20)] = 10
 
     @field_validator("audience", "interest", "profession", "industry")
     @classmethod

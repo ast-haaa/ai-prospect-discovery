@@ -12,6 +12,17 @@ logger = logging.getLogger(__name__)
 
 class ProviderError(Exception):
     """The message is a fixed internal reason code."""
+    def __init__(
+        self,
+        reason: str,
+        *,
+        status_code: int | None = None,
+        category: str = "provider_error",
+    ) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.status_code = status_code
+        self.category = category
 
 
 async def request_json(
@@ -59,8 +70,34 @@ async def request_json(
                             status,
                         )
                         if status not in RETRYABLE or last_attempt:
+                            if status == 429:
+                                raise ProviderError(
+                                    "rate_limited",
+                                    status_code=status,
+                                    category="rate_limit",
+                                )
+                            if status in {401, 403}:
+                                raise ProviderError(
+                                    "authentication_failed",
+                                    status_code=status,
+                                    category="authentication",
+                                )
+                            if status == 422:
+                                raise ProviderError(
+                                    "invalid_request",
+                                    status_code=status,
+                                    category="invalid_request",
+                                )
+                            if status == 404:
+                                raise ProviderError(
+                                    "missing_resource",
+                                    status_code=status,
+                                    category="missing",
+                                )
                             raise ProviderError(
-                                "rate_limited" if status == 429 else "http_failure"
+                                "http_failure",
+                                status_code=status,
+                                category="provider_http",
                             )
                         retry_after = response.headers.get("Retry-After")
                         if retry_after is not None:

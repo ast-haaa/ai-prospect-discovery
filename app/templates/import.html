@@ -1,0 +1,55 @@
+{% extends "dashboard.html" %}
+{% block scripts %}<script src="/static/import.js" defer></script>{% endblock %}
+{% block content %}
+<div class="page-intro">
+  <p class="eyebrow"><span class="rule"></span> Contact intelligence</p>
+  <h1>Import &amp; Enrich.</h1>
+  <p>Upload a CSV or paste individual emails, company names, or domains.</p>
+</div>
+<section class="search-box">
+  <form id="import-form">
+    <label for="import-text">Emails, companies, or domains</label>
+    <textarea id="import-text" name="text" maxlength="100000" rows="5" placeholder="name@example.com&#10;Acme Inc&#10;acme.com"></textarea>
+    <div class="search-row">
+      <label class="small-btn" for="import-file">Choose CSV</label>
+      <input id="import-file" type="file" accept=".csv,text/csv" hidden>
+      <button class="btn primary" type="submit">Import &amp; Enrich</button>
+    </div>
+  </form>
+  <p class="form-status" id="import-status" role="status"></p>
+</section>
+<section aria-label="Imported sources">
+  {% if rows %}
+  <div class="history-list">
+    {% for row in rows %}
+    <article>
+      <div class="history-icon">{{icon('up-right',20)}}</div>
+      <div class="history-info">
+        <h3>{{row.source_value}}</h3>
+        <p class="meta">{{row.source_type|title}} · {{row.status|replace('_',' ')|title}}</p>
+        {% if row.source_type == 'email' %}<p class="meta">Submitted as source data. Identity was not inferred.</p>{% endif %}
+        {% if row.trace and row.trace.evidence %}
+        {% for evidence in row.trace.evidence[:2] %}
+        <a class="meta" href="{{evidence.source_url}}" target="_blank" rel="noopener noreferrer">{{evidence.source_title or 'Source evidence'}}</a>
+        {% endfor %}
+        {% endif %}
+      </div>
+      <div class="row-actions">
+        {% if row.prospect and row.prospect.prospects %}
+        {% for prospect in row.prospect.prospects[:3] %}
+        <button class="small-btn" data-save-import="{{row.id}}" data-index="{{loop.index0}}">Save {{prospect.name}}</button>
+        {% endfor %}
+        {% endif %}
+        <button class="icon-btn" data-delete-import="{{row.id}}" aria-label="Delete import">{{icon('trash',16)}}</button>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty-state">
+    <h2>No imports yet.</h2>
+    <p>Add a CSV or paste sources to begin evidence-based enrichment.</p>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

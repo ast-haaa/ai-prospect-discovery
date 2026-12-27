@@ -1,0 +1,23 @@
+{% macro icon(name, size=20) -%}
+<svg class="icon" width="{{ size }}" height="{{ size }}" aria-hidden="true"><use href="/static/symbols.svg#{{ name }}"></use></svg>
+{%- endmacro %}
+{% macro brand() -%}
+<a class="brand" href="/" aria-label="Prospect Discovery home">{{ icon('compass', 33) }}<span>Prospect Discovery</span></a>
+{%- endmacro %}
+{% macro platform(name, size=18) -%}
+<span class="platform p-{{ name|lower }}">{{ icon(name, size) }}</span>
+{%- endmacro %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f8f6f1"><title>{% block title %}Prospect Discovery{% endblock %}</title>
+  <link rel="icon" href="/static/compass.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/workspace.css">
+  {% block head %}{% endblock %}
+</head>
+<body class="{% block bodyclass %}{% endblock %}">
+<a href="#main" class="skip">Skip to content</a>
+{% block body %}{% endblock %}
+</body>
+</html>

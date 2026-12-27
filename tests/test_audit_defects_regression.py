@@ -1356,6 +1356,28 @@ def test_contact_discovery_email_phone_whatsapp_independent_verification():
     contacts_wa_slash = extract_contacts_from_snippet(snippet_wa_slash)
     assert any(c.platform == "WhatsApp" and c.link == "https://wa.me/447911123456" for c in contacts_wa_slash)
 
+    # 8. WhatsApp with 00 international exit code
+    snippet_wa_exit = "Dubai Photographer WhatsApp: 00971527139080 for bookings"
+    contacts_wa_exit = extract_contacts_from_snippet(snippet_wa_exit)
+    assert any(c.platform == "WhatsApp" and c.link == "https://wa.me/971527139080" for c in contacts_wa_exit)
+
+    # 9. Formatted US Phone number with dashes/parens
+    snippet_phone_formatted = "Best Day Digital. Phone: (315) 333-0360. Email: sue@bestdaydigital.com"
+    contacts_formatted = extract_contacts_from_snippet(snippet_phone_formatted)
+    assert any(c.platform == "Phone" and c.link == "tel:+13153330360" for c in contacts_formatted)
+    assert any(c.platform == "Email" and c.link == "mailto:sue@bestdaydigital.com" for c in contacts_formatted)
+
+    # 10. WhatsApp with preposition 'on' and suffix in parentheses
+    snippet_wa_prep = "Get in touch by WhatsApp on +971 55 3512345 or call us at (315) 333-0360"
+    contacts_wa_prep = extract_contacts_from_snippet(snippet_wa_prep)
+    assert any(c.platform == "WhatsApp" and c.link == "https://wa.me/971553512345" for c in contacts_wa_prep)
+    assert any(c.platform == "Phone" and c.link == "tel:+13153330360" for c in contacts_wa_prep)
+
+    snippet_wa_suffix = "Contact: alex@creator.com, +91 98207 46266 (WhatsApp available)"
+    contacts_wa_suffix = extract_contacts_from_snippet(snippet_wa_suffix)
+    assert any(c.platform == "WhatsApp" and c.link == "https://wa.me/919820746266" for c in contacts_wa_suffix)
+    assert any(c.platform == "Email" and c.link == "mailto:alex@creator.com" for c in contacts_wa_suffix)
+
 
 def test_contact_attribution_isolation_between_organization_and_individual():
     """Verify organization contacts are never attached to individual prospects."""
@@ -1369,6 +1391,19 @@ def test_contact_attribution_isolation_between_organization_and_individual():
     contacts = organization_contacts(hit, "Acme Digital Agency", "acmedigital.com")
     assert len(contacts) == 3
     assert {c.platform for c in contacts} == {"Email", "Phone", "WhatsApp"}
+
+    # An organization contact page with common labels and formatted phone
+    hit_common = SearchHit(
+        url="https://bestdaydigital.com/contact/",
+        title="Contact - Best Day Digital Marketing",
+        snippet="Phone: 1-315-333-0360 Email: info@bestdaydigital.com WhatsApp: https://wa.me/13153330360",
+        source="serper",
+    )
+    contacts_common = organization_contacts(hit_common, "Best Day Digital Marketing", "bestdaydigital.com")
+    assert len(contacts_common) == 3
+    assert any(c.platform == "Email" and c.link == "mailto:info@bestdaydigital.com" for c in contacts_common)
+    assert any(c.platform == "Phone" and c.link == "tel:+13153330360" for c in contacts_common)
+    assert any(c.platform == "WhatsApp" and c.link == "https://wa.me/13153330360" for c in contacts_common)
 
     # Individual prospect consolidation never inherits organization contacts unless verified
     person_evidence = Evidence(
@@ -1385,3 +1420,135 @@ def test_contact_attribution_isolation_between_organization_and_individual():
     assert len(prospects) == 1
     # Verify no contacts attached to the person
     assert [link.platform for link in prospects[0].social_link] == ["LinkedIn"]
+
+
+def test_facebook_url_canonicalization_and_route_validation():
+    """Verify Facebook canonicalization supports p/, people/, profile.php, business subdomains, while rejecting non-profile routes."""
+    rule = next(r for r in PROFILE_RULES if r.platform == "Facebook")
+    
+    # 1. p/ page URL
+    url_p = "https://www.facebook.com/p/Sean-McEwan-Professional-Photographer-DUBAI-100063527412483/"
+    assert rule.canonical_url(url_p) == "https://www.facebook.com/p/sean-mcewan-professional-photographer-dubai-100063527412483"
+    
+    # 2. people/ profile URL
+    url_people = "https://www.facebook.com/people/Studio-Society/61583369894506/"
+    assert rule.canonical_url(url_people) == "https://www.facebook.com/people/studio-society/61583369894506"
+    
+    # 3. profile.php?id=... URL
+    url_php = "https://www.facebook.com/profile.php?id=100063527412483"
+    assert rule.canonical_url(url_php) == "https://www.facebook.com/profile.php?id=100063527412483"
+    
+    # 4. business.facebook.com subdomain
+    url_biz = "https://business.facebook.com/celinegrassyphotography/"
+    assert rule.canonical_url(url_biz) == "https://www.facebook.com/celinegrassyphotography"
+    
+    # 5. Profile with about subpath
+    url_about = "https://www.facebook.com/celinegrassyphotography/about"
+    assert rule.canonical_url(url_about) == "https://www.facebook.com/celinegrassyphotography"
+    
+    # 6. Rejects non-profile routes
+    assert rule.canonical_url("https://www.facebook.com/groups/123456/") is None
+    assert rule.canonical_url("https://www.facebook.com/events/123456/") is None
+    assert rule.canonical_url("https://www.facebook.com/posts/123456/") is None
+    assert rule.canonical_url("https://www.facebook.com/watch/?v=123456") is None
+    assert rule.canonical_url("https://www.facebook.com/login/") is None
+
+
+def test_facebook_individual_qualification_sean_mcewan():
+    """Verify authentic Facebook individual photographer is correctly extracted and scored."""
+    rule = next(r for r in PROFILE_RULES if r.platform == "Facebook")
+    intent = Intent(
+        audience="Photographers",
+        interest=None,
+        profession="photographer",
+        industry=None,
+        location=Location(city="Dubai", state=None, country="UAE"),
+        target_type="individual",
+    )
+    hit = SearchHit(
+        url="https://www.facebook.com/p/Sean-McEwan-Professional-Photographer-DUBAI-100063527412483/",
+        title="Sean McEwan - Professional Photographer- DUBAI - Facebook",
+        snippet="Sean McEwan - Professional Photographer- DUBAI, Dubai. 2956 followers. Sean McEwan Photography — Caring about your image.",
+        source="serper",
+    )
+    profile = extract_profile(rule, hit)
+    assert profile is not None
+    assert profile.name == "Sean McEwan"
+    assert profile.location == "DUBAI"
+    reason, score = score_evidence(intent, profile)
+    assert score > 0
+    assert reason == "accepted"
+
+
+@pytest.mark.asyncio
+async def test_candidate_contact_enrichment_subpath_attribution():
+    """Verify contact enrichment safely extracts contacts from an account's own subpaths while isolating third parties."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.services.prospect_service import DiscoveryPipeline
+
+    # 1. Candidate on X
+    x_rule = next(r for r in PROFILE_RULES if r.platform == "X")
+    x_hit = SearchHit(
+        url="https://x.com/erikar_photos",
+        title="Erika R. Photography (@erikar_photos) / X",
+        snippet="Dubai photographer. Capturing moments in UAE.",
+        source="serper",
+    )
+    x_candidate = extract_profile(x_rule, x_hit)
+    assert x_candidate is not None
+    assert len(x_candidate.business_contacts) == 0
+
+    mock_search = MagicMock()
+    mock_search.search = AsyncMock(return_value=(
+        SearchHit(
+            url="https://x.com/erikar_photos/status/1892837492",
+            title="Erika R. Photography on X: For bookings",
+            snippet="For bookings contact us at booking@erikarphotos.com or WhatsApp: +971 50 123 4567",
+            source="serper",
+        ),
+        SearchHit(
+            url="https://x.com/third_party_user/status/99999999",
+            title="Third Party on X",
+            snippet="Hey check out Erika! My email is spammer@other.com",
+            source="serper",
+        ),
+    ))
+    mock_search.raw_count.return_value = 2
+
+    pipeline = DiscoveryPipeline(gemini=None, search=mock_search)  # type: ignore[arg-type]
+    enriched = await pipeline.enrich_candidate_contacts(x_candidate, trace=None)
+    assert len(enriched.business_contacts) == 2
+    platforms = {c.platform for c in enriched.business_contacts}
+    assert platforms == {"Email", "WhatsApp"}
+    assert any(c.link == "mailto:booking@erikarphotos.com" for c in enriched.business_contacts)
+    assert any(c.link == "https://wa.me/971501234567" for c in enriched.business_contacts)
+    # Ensure third party contact was NOT attributed
+    assert not any("spammer@other.com" in c.link for c in enriched.business_contacts)
+
+    # 2. Candidate on Facebook with /about subpath
+    fb_rule = next(r for r in PROFILE_RULES if r.platform == "Facebook")
+    fb_hit = SearchHit(
+        url="https://www.facebook.com/p/sean-mcewan-professional-photographer-dubai-100063527412483",
+        title="Sean McEwan - Professional Photographer- DUBAI - Facebook",
+        snippet="Sean McEwan - Professional Photographer- DUBAI, Dubai.",
+        source="serper",
+    )
+    fb_candidate = extract_profile(fb_rule, fb_hit)
+    assert fb_candidate is not None
+
+    mock_search.search = AsyncMock(return_value=(
+        SearchHit(
+            url="https://www.facebook.com/p/sean-mcewan-professional-photographer-dubai-100063527412483/about",
+            title="About - Sean McEwan Photography",
+            snippet="Inquiries: sean@mcewanphoto.com · Call direct: +971 4 399 1234",
+            source="serper",
+        ),
+    ))
+    mock_search.raw_count.return_value = 1
+    enriched_fb = await pipeline.enrich_candidate_contacts(fb_candidate, trace=None)
+    assert len(enriched_fb.business_contacts) == 2
+    assert {c.platform for c in enriched_fb.business_contacts} == {"Email", "Phone"}
+    assert any(c.link == "mailto:sean@mcewanphoto.com" for c in enriched_fb.business_contacts)
+    assert any(c.link == "tel:+97143991234" for c in enriched_fb.business_contacts)
+
